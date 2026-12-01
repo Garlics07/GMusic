@@ -28,12 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.gmusic.app.R
+import com.gmusic.app.data.download.OfflineDownloadController
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.ArtistDetail
 import com.gmusic.app.domain.model.ArtistSummary
@@ -66,6 +64,7 @@ import com.gmusic.app.ui.components.AddToPlaylistDialog
 import com.gmusic.app.ui.components.TrackRowWithMenu
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,7 +76,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class ArtistViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val offlineDownloadController: com.gmusic.app.data.download.OfflineDownloadController
+    private val offlineDownloadController: OfflineDownloadController
 ) : ViewModel() {
 
     private val _detail = MutableStateFlow<ArtistDetail?>(null)
@@ -92,8 +91,12 @@ class ArtistViewModel @Inject constructor(
     val playlists: StateFlow<List<PlaylistSummary>> = musicRepository.observeActivePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private var loadDetailJob: Job? = null
+    private var observeSavedJob: Job? = null
+
     fun loadArtist(artistId: String, nameHint: String) {
-        viewModelScope.launch {
+        loadDetailJob?.cancel()
+        loadDetailJob = viewModelScope.launch {
             try {
                 val det = musicRepository.fetchArtistDetail(artistId, nameHint)
                 _detail.value = det
@@ -102,7 +105,8 @@ class ArtistViewModel @Inject constructor(
             } catch (_: Exception) {
             }
         }
-        viewModelScope.launch {
+        observeSavedJob?.cancel()
+        observeSavedJob = viewModelScope.launch {
             musicRepository.observeIsArtistSaved(artistId).collectLatest { saved ->
                 _isSaved.value = saved
             }

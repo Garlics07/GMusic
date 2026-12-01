@@ -2,6 +2,7 @@ package com.gmusic.app.ui.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gmusic.app.data.download.OfflineDownloadController
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.AlbumSummary
 import com.gmusic.app.domain.model.ArtistSummary
@@ -38,21 +39,17 @@ data class SearchUiState(
     val albumResults: List<AlbumSummary> = emptyList(),
     val playlistResults: List<PlaylistSummary> = emptyList(),
     val exploreCharts: List<Track> = emptyList(),
-    val exploreNewReleases: List<AlbumSummary> = emptyList(),
     val exploreMoods: List<MoodGenreChip> = emptyList()
 )
 
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val offlineDownloadController: com.gmusic.app.data.download.OfflineDownloadController
+    private val offlineDownloadController: OfflineDownloadController
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
-
-    val recentSearches: StateFlow<List<String>> = musicRepository.observeSearchHistory()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val localPlaylists: StateFlow<List<PlaylistSummary>> = musicRepository.observeActivePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -66,11 +63,10 @@ class SearchViewModel @Inject constructor(
     private fun loadExploreCategories() {
         viewModelScope.launch {
             try {
-                val (charts, newReleases, moods) = musicRepository.loadExploreItalyData()
+                val (charts, _, moods) = musicRepository.loadExploreItalyData()
                 _uiState.update {
                     it.copy(
                         exploreCharts = charts,
-                        exploreNewReleases = newReleases,
                         exploreMoods = moods
                     )
                 }
@@ -144,12 +140,6 @@ class SearchViewModel @Inject constructor(
         } catch (_: Exception) {
         } finally {
             _uiState.update { it.copy(isLoading = false) }
-        }
-    }
-
-    fun clearHistory() {
-        viewModelScope.launch {
-            musicRepository.clearSearchHistory()
         }
     }
 

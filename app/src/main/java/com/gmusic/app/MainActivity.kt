@@ -10,8 +10,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.ui.graphics.toArgb
-import com.gmusic.app.core.designsystem.DarkBackground
 import com.gmusic.app.core.designsystem.GMusicTheme
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.ui.player.PlayerViewModel
@@ -25,7 +23,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setBackgroundDrawableResource(android.R.color.black)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,

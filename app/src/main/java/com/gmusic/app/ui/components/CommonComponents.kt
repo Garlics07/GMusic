@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -74,7 +73,7 @@ fun PlaylistMosaicCover(
     size: Dp = 64.dp,
     modifier: Modifier = Modifier
 ) {
-    val cleanUrls = thumbnailUrls.filter { it.isNotBlank() }.take(4)
+    val cleanUrls = remember(thumbnailUrls) { thumbnailUrls.filter { it.isNotBlank() }.take(4) }
     Box(
         modifier = modifier
             .size(size)

@@ -1,10 +1,9 @@
 package com.gmusic.app.data.stream
 
+import com.gmusic.app.di.ResolutionHttpClient
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
@@ -17,14 +16,8 @@ import org.schabi.newpipe.extractor.localization.Localization
 
 @Singleton
 class NewPipeOkHttpDownloader @Inject constructor(
-    baseClient: OkHttpClient
+    @ResolutionHttpClient private val client: OkHttpClient
 ) : Downloader() {
-
-    private val client: OkHttpClient = baseClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
 
     @Volatile
     private var initialized = false
@@ -58,10 +51,7 @@ class NewPipeOkHttpDownloader @Inject constructor(
         val okBuilder = okhttp3.Request.Builder()
             .url(url)
             .method(method, requestBody)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
-            )
+            .header("User-Agent", StreamUserAgentProvider.USER_AGENT_WEB_FIREFOX)
 
         for ((headerName, headerValueList) in headers) {
             okBuilder.removeHeader(headerName)

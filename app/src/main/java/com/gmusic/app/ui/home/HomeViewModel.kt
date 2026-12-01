@@ -1,11 +1,8 @@
 package com.gmusic.app.ui.home
 
-import android.graphics.BitmapFactory
-import androidx.compose.ui.graphics.Color
-import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.palette.graphics.Palette
+import com.gmusic.app.data.download.OfflineDownloadController
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.ArtistSummary
 import com.gmusic.app.domain.model.HomeSection
@@ -14,42 +11,27 @@ import com.gmusic.app.domain.model.Track
 import com.gmusic.app.domain.model.toSongShelfItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-
-enum class HomeChipFilter {
-    ALL,
-    MUSIC
-}
 
 data class HomeUiState(
     val sections: List<HomeSection> = emptyList(),
-    val selectedFilter: HomeChipFilter = HomeChipFilter.ALL,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val currentPage: Int = 0,
-    val canLoadMore: Boolean = true,
-    val topDominantColor: Color? = null
+    val canLoadMore: Boolean = true
 )
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val okHttpClient: OkHttpClient,
-    private val offlineDownloadController: com.gmusic.app.data.download.OfflineDownloadController
+    private val offlineDownloadController: OfflineDownloadController
 ) : ViewModel() {
 
     val recentTracks: StateFlow<List<Track>> = musicRepository.observeRecentHistory(limit = 10)
@@ -73,7 +55,6 @@ class HomeViewModel @Inject constructor(
 
     init {
         loadNextPage()
-        observeTopRecentCoverPalette()
         observeRecentTracksForHomeFeed()
     }
 
@@ -114,51 +95,6 @@ class HomeViewModel @Inject constructor(
                 }
             }
         }
-    }
-
-    private fun observeTopRecentCoverPalette() {
-        viewModelScope.launch {
-            combine(recentTracks, _uiState) { recents, state ->
-                recents.firstOrNull()?.thumbnailUrl
-                    ?: state.sections.firstOrNull()?.items?.firstOrNull()?.thumbnailUrl
-            }
-                .distinctUntilChanged()
-                .collectLatest { coverUrl ->
-                    if (coverUrl.isNullOrBlank()) {
-                        _uiState.update { it.copy(topDominantColor = null) }
-                    } else {
-                        val extracted = extractDominantTintColor(coverUrl)
-                        _uiState.update { it.copy(topDominantColor = extracted) }
-                    }
-                }
-        }
-    }
-
-    private suspend fun extractDominantTintColor(imageUrl: String): Color? =
-        withContext(Dispatchers.IO) {
-            try {
-                val request = Request.Builder().url(imageUrl).build()
-                okHttpClient.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
-                    val bytes = resp.body?.bytes() ?: return@withContext null
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
-                    val palette = Palette.from(bitmap).generate()
-                    val argb = palette.getDominantColor(
-                        palette.getVibrantColor(0xFF1DB954.toInt())
-                    )
-                    val hsl = FloatArray(3)
-                    ColorUtils.colorToHSL(argb, hsl)
-                    hsl[1] = hsl[1].coerceAtLeast(0.4f)
-                    hsl[2] = hsl[2].coerceIn(0.28f, 0.52f)
-                    Color(ColorUtils.HSLToColor(hsl))
-                }
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-    fun selectFilter(filter: HomeChipFilter) {
-        _uiState.update { it.copy(selectedFilter = filter) }
     }
 
     fun refresh() {

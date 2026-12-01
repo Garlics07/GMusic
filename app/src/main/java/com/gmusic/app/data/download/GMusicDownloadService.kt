@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.scheduler.Scheduler
 import com.gmusic.app.R
 import com.gmusic.app.data.local.GMusicDao
 import com.gmusic.app.data.stream.StreamResolver
+import com.gmusic.app.data.stream.StreamUserAgentProvider
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import dagger.Module
@@ -90,14 +91,7 @@ object DownloadModule {
                 val resolvedUrl = runBlocking(Dispatchers.IO) {
                     streamResolver.resolveStreamUrl(videoId, forceRefresh = false)
                 }
-                val ua = when {
-                    resolvedUrl.contains("c=IOS", ignoreCase = true) ->
-                        "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)"
-                    resolvedUrl.contains("c=ANDROID_VR", ignoreCase = true) ->
-                        "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                    else ->
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0"
-                }
+                val ua = StreamUserAgentProvider.userAgentForStreamUrl(resolvedUrl)
                 dataSpec.buildUpon()
                     .setUri(Uri.parse(resolvedUrl))
                     .setHttpRequestHeaders(mapOf("User-Agent" to ua))

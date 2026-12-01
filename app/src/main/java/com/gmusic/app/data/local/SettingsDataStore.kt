@@ -19,7 +19,6 @@ private val Context.dataStore by preferencesDataStore(name = "gmusic_settings")
 
 data class EqualizerPreset(
     val id: String,
-    val labelIt: String,
     val bandsDb: List<Int> // 60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz (-15..+15 dB)
 ) {
     val nameRes: Int
@@ -34,12 +33,12 @@ data class EqualizerPreset(
 
     companion object {
         val ALL_PRESETS = listOf(
-            EqualizerPreset("normale", "Normale", listOf(0, 0, 0, 0, 0)),
-            EqualizerPreset("bass_boost", "Bass Boost", listOf(6, 4, 0, 0, 0)),
-            EqualizerPreset("rock", "Rock", listOf(4, 2, -2, 3, 5)),
-            EqualizerPreset("pop", "Pop", listOf(-1, 2, 4, 2, -1)),
-            EqualizerPreset("jazz", "Jazz", listOf(3, 1, -2, 2, 4)),
-            EqualizerPreset("vocale", "Vocale", listOf(-2, 0, 4, 3, 0))
+            EqualizerPreset("normale", listOf(0, 0, 0, 0, 0)),
+            EqualizerPreset("bass_boost", listOf(6, 4, 0, 0, 0)),
+            EqualizerPreset("rock", listOf(4, 2, -2, 3, 5)),
+            EqualizerPreset("pop", listOf(-1, 2, 4, 2, -1)),
+            EqualizerPreset("jazz", listOf(3, 1, -2, 2, 4)),
+            EqualizerPreset("vocale", listOf(-2, 0, 4, 3, 0))
         )
     }
 }
@@ -132,14 +131,6 @@ class SettingsDataStore @Inject constructor(
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
             lastIsPlaylistContext = prefs[Keys.LAST_IS_PLAYLIST_CONTEXT] ?: false
         )
-    }
-
-    suspend fun setAppLanguage(language: String) {
-        context.dataStore.edit { it[Keys.APP_LANGUAGE] = language }
-    }
-
-    suspend fun setAdaptivePlayerColor(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.ADAPTIVE_COLOR] = enabled }
     }
 
     suspend fun setCrossfadeSeconds(seconds: Int) {

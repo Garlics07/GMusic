@@ -8,11 +8,11 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.gmusic.app.**$$serializer { *; }
--keepclassmembers class com.gmusic.app.** {
+-keep,includedescriptorclasses class com.gmusic.app.domain.model.**$$serializer { *; }
+-keepclassmembers class com.gmusic.app.domain.model.** {
     *** Companion;
 }
--keepclasseswithmembers class com.gmusic.app.** {
+-keepclasseswithmembers class com.gmusic.app.domain.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 

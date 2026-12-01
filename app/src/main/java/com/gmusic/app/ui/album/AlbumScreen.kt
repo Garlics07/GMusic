@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.gmusic.app.R
+import com.gmusic.app.data.download.OfflineDownloadController
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.AlbumDetail
 import com.gmusic.app.domain.model.AlbumSummary
@@ -62,6 +62,7 @@ import com.gmusic.app.ui.components.AddToPlaylistDialog
 import com.gmusic.app.ui.components.TrackRowWithMenu
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -73,7 +74,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class AlbumViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val offlineDownloadController: com.gmusic.app.data.download.OfflineDownloadController
+    private val offlineDownloadController: OfflineDownloadController
 ) : ViewModel() {
 
     private val _detail = MutableStateFlow<AlbumDetail?>(null)
@@ -85,14 +86,19 @@ class AlbumViewModel @Inject constructor(
     val playlists: StateFlow<List<PlaylistSummary>> = musicRepository.observeActivePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private var loadDetailJob: Job? = null
+    private var observeSavedJob: Job? = null
+
     fun loadAlbum(albumId: String, titleHint: String) {
-        viewModelScope.launch {
+        loadDetailJob?.cancel()
+        loadDetailJob = viewModelScope.launch {
             try {
                 _detail.value = musicRepository.fetchAlbumOrPlaylistDetail(albumId, titleHint)
             } catch (_: Exception) {
             }
         }
-        viewModelScope.launch {
+        observeSavedJob?.cancel()
+        observeSavedJob = viewModelScope.launch {
             musicRepository.observeIsAlbumSaved(albumId).collectLatest { saved ->
                 _isSaved.value = saved
             }

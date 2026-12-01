@@ -21,9 +21,14 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import java.io.File
 import java.util.concurrent.TimeUnit
+import javax.inject.Qualifier
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ResolutionHttpClient
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -53,10 +58,47 @@ object AppModule {
         .followRedirects(true)
         .build()
 
+    @Provides
+    @Singleton
+    @ResolutionHttpClient
+    fun provideResolutionOkHttpClient(baseClient: OkHttpClient): OkHttpClient =
+        baseClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
     private val MIGRATION_2_3 = object : Migration(2, 3) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS `saved_artists` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `subscribersText` TEXT, `thumbnailUrl` TEXT NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+            )
+        }
+    }
+
+    private val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_tracks_isLiked_likedTimestamp` ON `tracks` (`isLiked`, `likedTimestamp`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_tracks_isDownloaded_title` ON `tracks` (`isDownloaded`, `title`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_play_history_trackId_playedAt` ON `play_history` (`trackId`, `playedAt`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_playlist_tracks_playlistId_position` ON `playlist_tracks` (`playlistId`, `position`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_saved_albums_savedAt` ON `saved_albums` (`savedAt`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_saved_artists_savedAt` ON `saved_artists` (`savedAt`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_search_history_searchedAt` ON `search_history` (`searchedAt`)"
             )
         }
     }
@@ -69,7 +111,7 @@ object AppModule {
             GMusicDatabase::class.java,
             "gmusic_db"
         )
-            .addMigrations(MIGRATION_2_3)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
             .fallbackToDestructiveMigration()
             .build()
 

@@ -5,45 +5,28 @@
     <!-- Navigation -->
     <string name="nav_home">Home</string>
     <string name="nav_search">Search</string>
-    <string name="nav_explore">Explore</string>
     <string name="nav_library">Library</string>
-    <string name="nav_settings">Settings</string>
 
     <!-- Home Greetings -->
     <string name="greeting_morning">Good morning</string>
     <string name="greeting_afternoon">Good afternoon</string>
     <string name="greeting_evening">Good evening</string>
-    <string name="greeting_night">Good night</string>
 
     <!-- Home Shelves -->
-    <string name="home_chip_all">All</string>
-    <string name="home_chip_music">Music</string>
     <string name="home_your_mixes">Your Mixes</string>
     <string name="home_recent_plays">Recent Plays</string>
     <string name="home_made_for_you_label">MADE FOR YOU</string>
-    <string name="home_made_for_you">Made for You</string>
     <string name="home_recommended">Recommended for You</string>
     <string name="home_favorite_artists">Your Favorite Artists</string>
     <string name="home_your_playlists">Your Playlists</string>
     <string name="home_new_releases">New Releases</string>
-    <string name="home_new_releases_for_you">New Releases for You</string>
-    <string name="home_thematic_mixes">Thematic Mixes</string>
-    <string name="home_quick_picks">Quick Picks</string>
-    <string name="home_load_more">Load More</string>
 
     <!-- Explore -->
-    <string name="explore_title">Explore</string>
-    <string name="explore_charts">Charts (Top Songs)</string>
-    <string name="explore_new_releases">New Releases</string>
     <string name="explore_moods_genres">Moods &amp; Genres</string>
     <string name="search_trending">Trending</string>
 
     <!-- Search -->
     <string name="search_placeholder">What do you want to listen to?</string>
-    <string name="search_recent">Recent Searches</string>
-    <string name="search_suggestions">Suggestions</string>
-    <string name="search_clear_history">Clear History</string>
-    <string name="search_load_more">Show More Results</string>
     <string name="filter_all">All</string>
     <string name="filter_songs">Songs</string>
     <string name="filter_artists">Artists</string>
@@ -51,7 +34,6 @@
     <string name="filter_playlists">Playlists</string>
 
     <!-- Library and Playlists -->
-    <string name="library_title">Library</string>
     <string name="library_history_title">Listening History</string>
     <string name="library_clear_history">Clear History</string>
     <string name="library_clear_history_confirm">Do you want to clear your listening history?</string>
@@ -61,12 +43,9 @@
     <string name="library_playlists">Local Playlists</string>
     <string name="library_yt_playlists">YouTube Music Playlists</string>
     <string name="library_sync_yt">Sync YouTube Music</string>
-    <string name="library_saved_albums">Saved Albums</string>
-    <string name="library_saved_artists">Saved Artists</string>
     <string name="library_downloads">Downloads</string>
     <string name="library_downloaded_songs">Downloaded Songs</string>
     <string name="library_downloads_subtitle">%1$d downloaded tracks</string>
-    <string name="library_empty_downloads">No tracks downloaded offline.</string>
     <string name="action_download_playlist">Download</string>
     <string name="library_create_playlist">New Playlist</string>
     <string name="library_playlist_name_hint">Playlist name</string>
@@ -74,7 +53,6 @@
     <string name="library_delete_playlist">Delete Playlist</string>
     <string name="action_delete">Delete</string>
     <string name="library_empty_playlists">No playlists yet. Tap New Playlist to get started.</string>
-    <string name="library_empty_tracks">No tracks found in this collection.</string>
     <string name="library_track_count">%1$d tracks</string>
     <string name="action_confirm">Confirm</string>
     <string name="action_cancel">Cancel</string>
@@ -85,16 +63,13 @@
     <string name="action_remove_from_playlist">Remove from Playlist</string>
 
     <!-- Detail Pages Album & Artist -->
-    <string name="album_title_header">Album</string>
     <string name="album_save_library">Save to Library</string>
     <string name="album_saved_library">Saved in Library</string>
-    <string name="album_download_all">Download Album</string>
     <string name="artist_popular_songs">Popular Songs</string>
     <string name="artist_discography">Discography</string>
     <string name="artist_albums">Albums</string>
     <string name="artist_singles">Singles &amp; EPs</string>
     <string name="artist_similar">Similar Artists</string>
-    <string name="artist_start_radio">Start Artist Radio</string>
     <string name="artist_follow">Add to Favorites</string>
     <string name="artist_following">Favorite Artist</string>
     <string name="menu_go_to_artist">Go to Artist</string>
@@ -126,18 +101,9 @@
     <string name="library_delete_playlist_confirm_message">Are you sure you want to delete this playlist? This action cannot be undone.</string>
     <string name="search_no_results">No results found</string>
     <string name="error_stream_resolved_skip">Unable to play track, skipping to next…</string>
-    <string name="added_to_playlist_toast">Track added to playlist</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
-    <string name="settings_theme">Theme &amp; Colors</string>
-    <string name="settings_language">App Language</string>
-    <string name="settings_language_system">System Default</string>
-    <string name="settings_language_it">Italiano</string>
-    <string name="settings_language_en">English</string>
-    <string name="settings_language_fr">Français</string>
-    <string name="settings_language_es">Español</string>
-    <string name="settings_adaptive_player">Adaptive Player Colors</string>
     <string name="settings_crossfade">Crossfade</string>
     <string name="settings_equalizer">Equalizer</string>
     <string name="settings_audio_quality">Audio Quality</string>
@@ -149,7 +115,6 @@
     <string name="settings_instances">Piped / Invidious Instances</string>
     <string name="settings_account">YouTube Music Account</string>
     <string name="settings_login">Sign in with Google</string>
-    <string name="settings_paste_cookie">Paste Cookie Manually</string>
     <string name="settings_logout">Sign out</string>
     <string name="settings_about">About GMusic</string>
 
@@ -160,7 +125,6 @@
     <string name="auto_root_home">Home</string>
     <string name="auto_root_search">Search</string>
     <string name="auto_root_library">Library</string>
-    <string name="auto_root_history">Recent Plays</string>
     <string name="auto_root_playlists">Playlists</string>
     <string name="auto_root_liked">Liked Songs</string>
     <string name="auto_lib_albums">Albums</string>
@@ -181,12 +145,9 @@
 
     <!-- Settings Additional Strings -->
     <string name="settings_google_account">Google Account</string>
-    <string name="settings_privacy_title">Privacy &amp; YouTube Account</string>
     <string name="settings_sync_playback_yt">Sync playback to YouTube history</string>
     <string name="settings_sync_playback_yt_desc">When disabled (recommended), tracks played in GMusic will not appear in your Google/YouTube watch history.</string>
     <string name="settings_privacy_search_info">All searches, suggestions and catalog browsing in GMusic are 100% anonymous and never saved to your Google/YouTube search history.</string>
-    <string name="settings_theme_dynamic_title">Material You (Dynamic Colors)</string>
-    <string name="settings_theme_dynamic_desc">The app faithfully adopts the dynamic colors extracted from your Android device wallpaper (Monet), ensuring visual consistency across all screens.</string>
     <string name="settings_quality_high_desc">Opus itag 251 (160 kbps) preferred with AAC itag 140 fallback. No video decoded (strict Audio Only).</string>
     <string name="settings_eq_presets">Presets</string>
     <string name="eq_preset_normal">Normal</string>
@@ -200,7 +161,6 @@
     <string name="settings_frequency_bands">Frequency Bands</string>
     <string name="settings_storage_used">Storage Used</string>
     <string name="settings_cache_used_format">%1$d MB used</string>
-    <string name="settings_cache_used_total_format">Cache space used: %1$d MB / 512 MB</string>
     <string name="settings_cache_desc">Includes audio files stored in the temporary playback LRU cache.</string>
     <string name="settings_version_format">Version %1$s (Material Design 3)</string>
     <string name="settings_app_subtitle">Audio-Only Streaming Client • YouTube Music Backend</string>
@@ -208,7 +168,9 @@
     <string name="menu_download_track">Download track</string>
     <string name="menu_remove_download">Delete download</string>
     <string name="downloading_in_progress">Downloading…</string>
-    <string name="settings_changelog_v305_title">v3.0.5 (Current) - Related Queue from Search &amp; Android Auto Shuffle/Repeat</string>
+    <string name="settings_changelog_v310_title">v3.1.0 (Current) - Performance Optimizations, Real Mixes &amp; Android Auto</string>
+    <string name="settings_changelog_v310_desc">• Real mixes &amp; related queues: playing mixes and Home/Search tracks builds genuine YouTube Music radio and mix queues\n• Android Auto Home grid &amp; auto-resume: redesigned Home in grid layout, improved voice commands, and automatic playback resume\n• Performance &amp; cleanup: streamlined dependencies, smaller APK size, removed unused code and resources, and faster UI responsiveness</string>
+    <string name="settings_changelog_v305_title">v3.0.5 - Related Queue from Search &amp; Android Auto Shuffle/Repeat</string>
     <string name="settings_changelog_v305_desc">• Search playback queue: playing a song from Search (Mobile, Android Auto, and Voice) now creates a queue of related YouTube Music radio tracks instead of search results\n• Android Auto controls: added Shuffle and Repeat (Playlist / Song) buttons directly in the Now Playing screen, synced with Mobile\n• Smart Repeat mode (Mobile &amp; Android Auto): Repeat Playlist is available only when playing a playlist/collection; for single tracks or radio queues only Repeat Song is available</string>
     <string name="settings_changelog_v304_title">v3.0.4 - Total Privacy &amp; Zero YouTube History Pollution</string>
     <string name="settings_changelog_v304_desc">• Anonymous searches: searches for tracks, artists, albums, and suggestions run without account cookies to keep Google/YouTube search history clean\n• Fixed internal node logging in search history (tab_home, root, tab_search, tab_library, lib_liked)\n• New privacy toggle in Settings: YouTube watch history playback synchronization disabled by default\n• Track ID protection: strict 11-character YouTube video ID validation preventing accidental search fallbacks\n• Optimized Android Auto container resolution</string>
@@ -234,8 +196,6 @@
     <string name="settings_changelog_v200_desc">• Complete application rewrite from scratch\n• Jetpack Compose Material 3, Media3 ExoPlayer, and Android Auto\n• Resilient Opus 251 / AAC 140 resolver with NewPipeExtractor</string>
     <string name="settings_instances_piped_csv">Piped instances (comma-separated)</string>
     <string name="settings_instances_invidious_csv">Invidious instances (comma-separated)</string>
-    <string name="settings_account_connected">Status: Connected to YouTube Music</string>
-    <string name="settings_about_desc">GMusic v%1$s • Audio-only streaming (Opus 251 / AAC 140) • 100% Material Design 3</string>
     <string name="state_on">ON</string>
     <string name="state_off">OFF</string>
 </resources>

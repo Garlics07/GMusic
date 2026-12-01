@@ -32,14 +32,15 @@ object TrackMediaItemMapper {
         artistContextName: String? = null,
         artistContextId: String? = null,
         isPlaylistContext: Boolean = false,
-        isSearchResult: Boolean = false
+        isSearchResult: Boolean = false,
+        playableHint: Int = CONTENT_STYLE_LIST_ITEM_HINT_VALUE
     ): MediaItem {
         val extras = Bundle().apply {
             track.artistId?.let { putString(EXTRA_ARTIST_ID, it) }
             track.albumId?.let { putString(EXTRA_ALBUM_ID, it) }
             putLong(EXTRA_DURATION_SEC, track.durationSeconds)
             putString(EXTRA_THUMBNAIL_URL, track.thumbnailUrl)
-            putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST_ITEM_HINT_VALUE)
+            putInt(CONTENT_STYLE_PLAYABLE_HINT, playableHint)
             putBoolean(EXTRA_IS_PLAYLIST_CONTEXT, isPlaylistContext)
             if (isSearchResult) {
                 putBoolean(EXTRA_IS_SEARCH_RESULT, true)

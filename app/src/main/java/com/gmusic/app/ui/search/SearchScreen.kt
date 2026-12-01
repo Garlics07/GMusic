@@ -2,6 +2,7 @@ package com.gmusic.app.ui.search
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,7 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,14 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -61,6 +59,9 @@ import com.gmusic.app.R
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.ui.components.AddToPlaylistDialog
 import com.gmusic.app.ui.components.TrackRowWithMenu
+
+private val SearchRowShape = RoundedCornerShape(10.dp)
+private val SearchCoverShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun SearchScreen(
@@ -86,8 +87,6 @@ fun SearchScreen(
         )
     }
 
-    var isSearchFocused by remember { mutableStateOf(false) }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -100,8 +99,7 @@ fun SearchScreen(
             onValueChange = viewModel::onQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
-                .onFocusChanged { isSearchFocused = it.isFocused },
+                .height(44.dp),
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             singleLine = true,
             interactionSource = searchInteractionSource,
@@ -171,39 +169,18 @@ fun SearchScreen(
 
             // Filter chips (Tutto, Brani, Artisti, Album, Playlist)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
+                items(SearchFilter.entries, key = { it.name }) { filter ->
+                    val labelRes = when (filter) {
+                        SearchFilter.ALL -> R.string.filter_all
+                        SearchFilter.SONGS -> R.string.filter_songs
+                        SearchFilter.ARTISTS -> R.string.filter_artists
+                        SearchFilter.ALBUMS -> R.string.filter_albums
+                        SearchFilter.PLAYLISTS -> R.string.filter_playlists
+                    }
                     FilterChip(
-                        selected = state.filter == SearchFilter.ALL,
-                        onClick = { viewModel.onFilterChange(SearchFilter.ALL) },
-                        label = { Text(stringResource(R.string.filter_all)) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = state.filter == SearchFilter.SONGS,
-                        onClick = { viewModel.onFilterChange(SearchFilter.SONGS) },
-                        label = { Text(stringResource(R.string.filter_songs)) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = state.filter == SearchFilter.ARTISTS,
-                        onClick = { viewModel.onFilterChange(SearchFilter.ARTISTS) },
-                        label = { Text(stringResource(R.string.filter_artists)) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = state.filter == SearchFilter.ALBUMS,
-                        onClick = { viewModel.onFilterChange(SearchFilter.ALBUMS) },
-                        label = { Text(stringResource(R.string.filter_albums)) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = state.filter == SearchFilter.PLAYLISTS,
-                        onClick = { viewModel.onFilterChange(SearchFilter.PLAYLISTS) },
-                        label = { Text(stringResource(R.string.filter_playlists)) }
+                        selected = state.filter == filter,
+                        onClick = { viewModel.onFilterChange(filter) },
+                        label = { Text(stringResource(labelRes)) }
                     )
                 }
             }
@@ -322,7 +299,7 @@ fun SearchScreen(
                     }
 
                     if (state.isLoading) {
-                        item {
+                        item(key = "search_loading") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -335,7 +312,7 @@ fun SearchScreen(
                     }
 
                     if (state.songResults.isNotEmpty()) {
-                        item {
+                        item(key = "songs_header") {
                             Text(
                                 text = stringResource(R.string.filter_songs),
                                 style = MaterialTheme.typography.titleLarge,
@@ -358,7 +335,7 @@ fun SearchScreen(
                     }
 
                     if (state.artistResults.isNotEmpty()) {
-                        item {
+                        item(key = "artists_header") {
                             Text(
                                 text = stringResource(R.string.filter_artists),
                                 style = MaterialTheme.typography.titleLarge,
@@ -370,7 +347,7 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(SearchRowShape)
                                     .clickable { onNavigateToArtist(artist.id, artist.name) }
                                     .padding(vertical = 6.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -403,7 +380,7 @@ fun SearchScreen(
                     }
 
                     if (state.albumResults.isNotEmpty()) {
-                        item {
+                        item(key = "albums_header") {
                             Text(
                                 text = stringResource(R.string.filter_albums),
                                 style = MaterialTheme.typography.titleLarge,
@@ -415,7 +392,7 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(SearchRowShape)
                                     .clickable { onNavigateToAlbum(album.id, album.title) }
                                     .padding(vertical = 6.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -426,7 +403,7 @@ fun SearchScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(54.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(SearchCoverShape)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -450,7 +427,7 @@ fun SearchScreen(
                     }
 
                     if (state.playlistResults.isNotEmpty()) {
-                        item {
+                        item(key = "playlists_header") {
                             Text(
                                 text = stringResource(R.string.filter_playlists),
                                 style = MaterialTheme.typography.titleLarge,
@@ -462,7 +439,7 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(SearchRowShape)
                                     .clickable { onNavigateToAlbum(pl.id, pl.title) }
                                     .padding(vertical = 6.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -473,7 +450,7 @@ fun SearchScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(54.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(SearchCoverShape)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -503,7 +480,7 @@ fun SearchScreen(
                         state.playlistResults.isEmpty() &&
                         state.suggestions.isEmpty()
                     ) {
-                        item {
+                        item(key = "search_empty") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

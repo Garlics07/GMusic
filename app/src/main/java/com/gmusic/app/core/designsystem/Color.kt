@@ -83,14 +83,3 @@ val md_theme_dark_outlineVariant = Color(0xFF374138)
 
 // --- Backward Compatibility Aliases ---
 val BrandGreen = md_theme_light_primary
-val BrandGreenBright = md_theme_dark_secondary
-val BrandGreenContainer = md_theme_dark_primaryContainer
-val OnBrandGreenContainer = md_theme_dark_onPrimaryContainer
-val DarkBackground = md_theme_dark_background
-val DarkSurface = md_theme_dark_surface
-val DarkSurfaceVariant = md_theme_dark_surfaceVariant
-val SpotifyGreen = Color(0xFF1DB954)
-val SpotifyGreenBright = Color(0xFF1ED760)
-val LightTextPrimary = Color(0xFFFFFFFF)
-val LightTextSecondary = Color(0xFFB3B3B3)
-val ErrorRed = Color(0xFFCF6679)

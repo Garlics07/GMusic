@@ -2,6 +2,7 @@ package com.gmusic.app.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gmusic.app.data.download.OfflineDownloadController
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.AlbumSummary
 import com.gmusic.app.domain.model.ArtistSummary
@@ -9,6 +10,7 @@ import com.gmusic.app.domain.model.PlaylistSummary
 import com.gmusic.app.domain.model.Track
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +23,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val downloadController: com.gmusic.app.data.download.OfflineDownloadController
+    private val downloadController: OfflineDownloadController
 ) : ViewModel() {
 
     val likedTracks: StateFlow<List<Track>> = musicRepository.observeLikedTracks()
@@ -64,6 +66,8 @@ class LibraryViewModel @Inject constructor(
     private val _selectedPlaylist = MutableStateFlow<Pair<PlaylistSummary?, List<Track>>>(null to emptyList())
     val selectedPlaylist: StateFlow<Pair<PlaylistSummary?, List<Track>>> = _selectedPlaylist.asStateFlow()
 
+    private var observePlaylistJob: Job? = null
+
     fun clearHistory() {
         viewModelScope.launch {
             musicRepository.clearPlayHistory()
@@ -82,7 +86,8 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun observePlaylist(playlistId: String) {
-        viewModelScope.launch {
+        observePlaylistJob?.cancel()
+        observePlaylistJob = viewModelScope.launch {
             musicRepository.observePlaylistDetail(playlistId).collectLatest { detail ->
                 _selectedPlaylist.value = detail
             }
@@ -110,12 +115,6 @@ class LibraryViewModel @Inject constructor(
     fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
         viewModelScope.launch {
             musicRepository.removeTrackFromPlaylist(playlistId, trackId)
-        }
-    }
-
-    fun reorderPlaylistTracks(playlistId: String, orderedTracks: List<Track>) {
-        viewModelScope.launch {
-            musicRepository.reorderPlaylistTracks(playlistId, orderedTracks)
         }
     }
 

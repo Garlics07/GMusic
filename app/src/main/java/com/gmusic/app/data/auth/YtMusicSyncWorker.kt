@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.gmusic.app.data.innertube.InnerTubeClient
+import com.gmusic.app.data.innertube.PermanentAuthException
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -20,8 +21,7 @@ import javax.inject.Singleton
 
 /**
  * Coda di sincronizzazione best-effort tramite WorkManager per sincronizzare
- * Preferiti (like/unlike) e Playlist (creazione, rinomina, eliminazione, aggiunta/rimozione brani)
- * con l'account YouTube Music quando l'utente è autenticato.
+ * i Preferiti (like/unlike) con l'account YouTube Music quando l'utente è autenticato.
  */
 class YtMusicSyncWorker(
     appContext: Context,
@@ -54,27 +54,12 @@ class YtMusicSyncWorker(
                     val liked = inputData.getBoolean(KEY_LIKED, true)
                     client.syncLikeStatus(videoId, liked)
                 }
-                ACTION_CREATE_PLAYLIST -> {
-                    val title = inputData.getString(KEY_TITLE) ?: return Result.success()
-                    client.createRemotePlaylist(title) != null
-                }
-                ACTION_RENAME_PLAYLIST -> {
-                    val remoteId = inputData.getString(KEY_PLAYLIST_ID) ?: return Result.success()
-                    val title = inputData.getString(KEY_TITLE) ?: return Result.success()
-                    client.renameRemotePlaylist(remoteId, title)
-                }
-                ACTION_DELETE_PLAYLIST -> {
-                    val remoteId = inputData.getString(KEY_PLAYLIST_ID) ?: return Result.success()
-                    client.deleteRemotePlaylist(remoteId)
-                }
-                ACTION_ADD_TRACK -> {
-                    val remoteId = inputData.getString(KEY_PLAYLIST_ID) ?: return Result.success()
-                    val videoId = inputData.getString(KEY_VIDEO_ID) ?: return Result.success()
-                    client.addTrackToRemotePlaylist(remoteId, videoId)
-                }
                 else -> true
             }
             if (ok) Result.success() else Result.retry()
+        } catch (e: PermanentAuthException) {
+            Log.w("GMusicAudio", "Sync YT Music fallito definitivamente (HTTP ${e.statusCode}): ${e.message}")
+            Result.failure()
         } catch (e: Exception) {
             Log.w("GMusicAudio", "Sync YT Music rimandato in coda retry: ${e.message}")
             Result.retry()
@@ -84,15 +69,9 @@ class YtMusicSyncWorker(
     companion object {
         const val KEY_ACTION = "sync_action"
         const val KEY_VIDEO_ID = "video_id"
-        const val KEY_PLAYLIST_ID = "playlist_id"
-        const val KEY_TITLE = "title"
         const val KEY_LIKED = "liked"
 
         const val ACTION_LIKE = "like"
-        const val ACTION_CREATE_PLAYLIST = "create_playlist"
-        const val ACTION_RENAME_PLAYLIST = "rename_playlist"
-        const val ACTION_DELETE_PLAYLIST = "delete_playlist"
-        const val ACTION_ADD_TRACK = "add_track"
     }
 }
 
@@ -108,16 +87,6 @@ class YtMusicSyncScheduler @Inject constructor(
                 .putString(YtMusicSyncWorker.KEY_ACTION, YtMusicSyncWorker.ACTION_LIKE)
                 .putString(YtMusicSyncWorker.KEY_VIDEO_ID, videoId)
                 .putBoolean(YtMusicSyncWorker.KEY_LIKED, liked)
-                .build()
-        )
-    }
-
-    fun enqueueCreatePlaylistSync(title: String) {
-        if (!authCredentialStore.hasValidCookie()) return
-        enqueue(
-            Data.Builder()
-                .putString(YtMusicSyncWorker.KEY_ACTION, YtMusicSyncWorker.ACTION_CREATE_PLAYLIST)
-                .putString(YtMusicSyncWorker.KEY_TITLE, title)
                 .build()
         )
     }

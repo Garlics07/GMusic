@@ -42,7 +42,6 @@ fun WebLoginScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var latestCookies by remember { mutableStateOf("") }
     var isExtracted by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -103,7 +102,6 @@ fun WebLoginScreen(
                             val cookies = CookieManager.getInstance()
                                 .getCookie("https://music.youtube.com")
                                 .orEmpty()
-                            latestCookies = cookies
                             if (!isExtracted &&
                                 url != null &&
                                 url.startsWith("https://music.youtube.com") &&

@@ -33,14 +33,26 @@ class LyricsRepository @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json
 ) {
+    private sealed interface LrclibFetchResult {
+        data class Found(val entity: LyricsCacheEntity) : LrclibFetchResult
+        data object NotFound : LrclibFetchResult
+        data object NetworkError : LrclibFetchResult
+    }
+
     /**
      * Recupera il testo sincronizzato da LRCLIB con caching in Room (`lyrics_cache`).
-     * Se il brano non ha testo, restituisce `null` (così la UI nasconde il pulsante Testo).
+     * Le voci negative (`hasLyrics = false`) scadono dopo 7 giorni e non vengono salvate
+     * in caso di errori di rete/IO transitori.
      */
     suspend fun getLyricsForTrack(track: Track): TrackLyrics? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         dao.getLyricsCache(track.id)?.let { cached ->
-            if (!cached.hasLyrics) return@withContext null
-            return@withContext parseCachedEntity(cached)
+            if (cached.hasLyrics) {
+                return@withContext parseCachedEntity(cached)
+            }
+            if ((now - cached.cachedAt) < NEGATIVE_CACHE_TTL_MS) {
+                return@withContext null
+            }
         }
 
         val cleanTitle = cleanTrackTitle(track.title)
@@ -57,84 +69,107 @@ class LyricsRepository @Inject constructor(
                 append("&duration=").append(track.durationSeconds)
             }
         }
-        fetchFromLrclibGet(getUrl, track.id)?.let { entity ->
-            dao.upsertLyricsCache(entity)
-            return@withContext if (entity.hasLyrics) parseCachedEntity(entity) else null
+        val getResult = fetchFromLrclibGet(getUrl, track.id)
+        if (getResult is LrclibFetchResult.Found) {
+            dao.upsertLyricsCache(getResult.entity)
+            return@withContext parseCachedEntity(getResult.entity)
         }
 
         // 2. Fallback /api/search?q=
         val searchQ = URLEncoder.encode("$cleanArtist $cleanTitle", "UTF-8")
         val searchUrl = "https://lrclib.net/api/search?q=$searchQ"
-        val searchEntity = fetchFromLrclibSearch(searchUrl, track.id)
-        if (searchEntity != null) {
-            dao.upsertLyricsCache(searchEntity)
-            return@withContext if (searchEntity.hasLyrics) parseCachedEntity(searchEntity) else null
+        val searchResult = fetchFromLrclibSearch(searchUrl, track.id)
+        if (searchResult is LrclibFetchResult.Found) {
+            dao.upsertLyricsCache(searchResult.entity)
+            return@withContext parseCachedEntity(searchResult.entity)
         }
 
-        val negativeEntity = LyricsCacheEntity(
-            trackId = track.id,
-            syncedLrc = null,
-            plainLyrics = null,
-            hasLyrics = false
-        )
-        dao.upsertLyricsCache(negativeEntity)
+        // Salva cache negativa solo se entrambe le chiamate non hanno fallito per errori di rete/IO
+        if (getResult !is LrclibFetchResult.NetworkError && searchResult !is LrclibFetchResult.NetworkError) {
+            dao.upsertLyricsCache(
+                LyricsCacheEntity(
+                    trackId = track.id,
+                    syncedLrc = null,
+                    plainLyrics = null,
+                    hasLyrics = false,
+                    cachedAt = System.currentTimeMillis()
+                )
+            )
+        }
         null
     }
 
-    private fun fetchFromLrclibGet(url: String, trackId: String): LyricsCacheEntity? {
+    private fun fetchFromLrclibGet(url: String, trackId: String): LrclibFetchResult {
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "GMusic/1.0 (https://github.com/gmusic)")
                 .build()
             okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string() ?: return null
+                if (resp.code == 404) return LrclibFetchResult.NotFound
+                if (!resp.isSuccessful) {
+                    return if (resp.code >= 500 || resp.code == 429 || resp.code == 408) {
+                        LrclibFetchResult.NetworkError
+                    } else {
+                        LrclibFetchResult.NotFound
+                    }
+                }
+                val body = resp.body?.string() ?: return LrclibFetchResult.NotFound
                 val obj = json.parseToJsonElement(body).jsonObject
                 val synced = obj["syncedLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 val plain = obj["plainLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                if (synced == null && plain == null) return null
-                LyricsCacheEntity(
-                    trackId = trackId,
-                    syncedLrc = synced,
-                    plainLyrics = plain,
-                    hasLyrics = true
+                if (synced == null && plain == null) return LrclibFetchResult.NotFound
+                LrclibFetchResult.Found(
+                    LyricsCacheEntity(
+                        trackId = trackId,
+                        syncedLrc = synced,
+                        plainLyrics = plain,
+                        hasLyrics = true
+                    )
                 )
             }
         } catch (_: Exception) {
-            null
+            LrclibFetchResult.NetworkError
         }
     }
 
-    private fun fetchFromLrclibSearch(url: String, trackId: String): LyricsCacheEntity? {
+    private fun fetchFromLrclibSearch(url: String, trackId: String): LrclibFetchResult {
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "GMusic/1.0 (https://github.com/gmusic)")
                 .build()
             okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string() ?: return null
+                if (resp.code == 404) return LrclibFetchResult.NotFound
+                if (!resp.isSuccessful) {
+                    return if (resp.code >= 500 || resp.code == 429 || resp.code == 408) {
+                        LrclibFetchResult.NetworkError
+                    } else {
+                        LrclibFetchResult.NotFound
+                    }
+                }
+                val body = resp.body?.string() ?: return LrclibFetchResult.NotFound
                 val arr = json.parseToJsonElement(body).jsonArray
-                if (arr.isEmpty()) return null
+                if (arr.isEmpty()) return LrclibFetchResult.NotFound
 
-                // Preferisci il primo risultato con syncedLyrics
                 val bestObj = arr.map { it.jsonObject }.firstOrNull {
                     !it["syncedLyrics"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
                 } ?: arr.first().jsonObject
 
                 val synced = bestObj["syncedLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 val plain = bestObj["plainLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                if (synced == null && plain == null) return null
-                LyricsCacheEntity(
-                    trackId = trackId,
-                    syncedLrc = synced,
-                    plainLyrics = plain,
-                    hasLyrics = true
+                if (synced == null && plain == null) return LrclibFetchResult.NotFound
+                LrclibFetchResult.Found(
+                    LyricsCacheEntity(
+                        trackId = trackId,
+                        syncedLrc = synced,
+                        plainLyrics = plain,
+                        hasLyrics = true
+                    )
                 )
             }
         } catch (_: Exception) {
-            null
+            LrclibFetchResult.NetworkError
         }
     }
 
@@ -196,4 +231,8 @@ class LyricsRepository @Inject constructor(
         raw.replace(Regex("(?i)\\((official|lyric|audio|video|remastered|hd|hq)[^)]*\\)"), "")
             .replace(Regex("(?i)\\[(official|lyric|audio|video|remastered|hd|hq)[^]]*]"), "")
             .trim()
+
+    companion object {
+        private const val NEGATIVE_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+    }
 }

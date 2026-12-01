@@ -1,8 +1,6 @@
 package com.gmusic.app.ui.settings
 
 import android.content.Context
-import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gmusic.app.data.auth.AuthCredentialStore
@@ -33,7 +31,7 @@ class SettingsViewModel @Inject constructor(
     private val equalizerManager: GMusicEqualizerManager,
     private val offlineDownloadController: OfflineDownloadController,
     private val authCredentialStore: AuthCredentialStore,
-    private val musicRepository: MusicRepository
+    musicRepository: MusicRepository
 ) : ViewModel() {
 
     val accountAvatarUrl: StateFlow<String?> = musicRepository.accountAvatarUrl
@@ -78,24 +76,6 @@ class SettingsViewModel @Inject constructor(
     fun deleteAllDownloads() {
         offlineDownloadController.removeAllDownloads()
         refreshCacheSize()
-    }
-
-    fun setAppLanguage(tag: String) {
-        viewModelScope.launch {
-            settingsDataStore.setAppLanguage(tag)
-            val localeList = if (tag.isBlank()) {
-                LocaleListCompat.getEmptyLocaleList()
-            } else {
-                LocaleListCompat.forLanguageTags(tag)
-            }
-            withContext(Dispatchers.Main) {
-                AppCompatDelegate.setApplicationLocales(localeList)
-            }
-        }
-    }
-
-    fun setAdaptivePlayerColor(enabled: Boolean) {
-        viewModelScope.launch { settingsDataStore.setAdaptivePlayerColor(enabled) }
     }
 
     fun setCrossfadeSeconds(seconds: Int) {

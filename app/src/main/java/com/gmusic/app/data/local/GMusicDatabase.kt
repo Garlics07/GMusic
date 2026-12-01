@@ -15,7 +15,13 @@ import com.gmusic.app.domain.model.ArtistSummary
 import com.gmusic.app.domain.model.Track
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "tracks")
+@Entity(
+    tableName = "tracks",
+    indices = [
+        Index(value = ["isLiked", "likedTimestamp"]),
+        Index(value = ["isDownloaded", "title"])
+    ]
+)
 data class TrackEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -61,7 +67,11 @@ data class TrackEntity(
 
 @Entity(
     tableName = "play_history",
-    indices = [Index(value = ["trackId"]), Index(value = ["playedAt"])]
+    indices = [
+        Index(value = ["trackId"]),
+        Index(value = ["playedAt"]),
+        Index(value = ["trackId", "playedAt"])
+    ]
 )
 data class PlayHistoryEntity(
     @PrimaryKey(autoGenerate = true) val historyId: Long = 0,
@@ -91,7 +101,11 @@ data class PlaylistEntity(
 @Entity(
     tableName = "playlist_tracks",
     primaryKeys = ["playlistId", "trackId"],
-    indices = [Index(value = ["playlistId"]), Index(value = ["trackId"])]
+    indices = [
+        Index(value = ["playlistId"]),
+        Index(value = ["trackId"]),
+        Index(value = ["playlistId", "position"])
+    ]
 )
 data class PlaylistTrackCrossRef(
     val playlistId: String,
@@ -100,7 +114,10 @@ data class PlaylistTrackCrossRef(
     val addedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "saved_albums")
+@Entity(
+    tableName = "saved_albums",
+    indices = [Index(value = ["savedAt"])]
+)
 data class SavedAlbumEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -120,7 +137,10 @@ data class SavedAlbumEntity(
     )
 }
 
-@Entity(tableName = "saved_artists")
+@Entity(
+    tableName = "saved_artists",
+    indices = [Index(value = ["savedAt"])]
+)
 data class SavedArtistEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -136,7 +156,10 @@ data class SavedArtistEntity(
     )
 }
 
-@Entity(tableName = "search_history")
+@Entity(
+    tableName = "search_history",
+    indices = [Index(value = ["searchedAt"])]
+)
 data class SearchHistoryEntity(
     @PrimaryKey val query: String,
     val searchedAt: Long = System.currentTimeMillis()
@@ -149,6 +172,20 @@ data class LyricsCacheEntity(
     val plainLyrics: String?,
     val hasLyrics: Boolean,
     val cachedAt: Long = System.currentTimeMillis()
+)
+
+data class PlaylistTrackRow(
+    val playlistId: String,
+    val playlistTitle: String,
+    val createdAt: Long,
+    val trackId: String?,
+    val trackThumbnailUrl: String?
+)
+
+data class TrackFlagProjection(
+    val id: String,
+    val isLiked: Boolean,
+    val isDownloaded: Boolean
 )
 
 @Dao
@@ -215,6 +252,9 @@ interface GMusicDao {
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     fun observeTrackById(id: String): Flow<TrackEntity?>
 
+    @Query("SELECT id, isLiked, isDownloaded FROM tracks WHERE id IN (:ids)")
+    suspend fun getTrackFlagsByIds(ids: List<String>): List<TrackFlagProjection>
+
     @Query("UPDATE tracks SET isLiked = :liked, likedTimestamp = :timestamp WHERE id = :trackId")
     suspend fun setTrackLiked(trackId: String, liked: Boolean, timestamp: Long?)
 
@@ -265,6 +305,56 @@ interface GMusicDao {
         }
     }
 
+    @Transaction
+    suspend fun syncRemoteLibraryData(
+        remoteLikes: List<Track>,
+        remoteHistory: List<Track>,
+        remoteAlbums: List<AlbumSummary>,
+        remoteArtists: List<ArtistSummary>,
+        baseTime: Long
+    ) {
+        remoteLikes.forEachIndexed { index, track ->
+            upsertTrackPreservingFlags(track)
+            val existing = getTrackById(track.id)
+            if (existing == null || !existing.isLiked) {
+                setTrackLiked(
+                    trackId = track.id,
+                    liked = true,
+                    timestamp = baseTime - (index * 1000L)
+                )
+            }
+        }
+
+        syncRemotePlayHistory(remoteHistory, baseTime)
+
+        remoteAlbums.forEachIndexed { index, alb ->
+            upsertSavedAlbum(
+                SavedAlbumEntity(
+                    id = alb.id,
+                    title = alb.title,
+                    artistName = alb.artistName,
+                    artistId = alb.artistId,
+                    year = alb.year,
+                    thumbnailUrl = alb.thumbnailUrl,
+                    savedAt = baseTime - (index * 1000L)
+                )
+            )
+        }
+
+        clearSavedArtists()
+        remoteArtists.forEachIndexed { index, art ->
+            upsertSavedArtist(
+                SavedArtistEntity(
+                    id = art.id,
+                    name = art.name,
+                    subscribersText = art.subscribersText,
+                    thumbnailUrl = art.thumbnailUrl,
+                    savedAt = baseTime - (index * 1000L)
+                )
+            )
+        }
+    }
+
     @Query(
         """
         SELECT t.* FROM tracks t
@@ -299,8 +389,20 @@ interface GMusicDao {
         deletePlaylistById(playlistId)
     }
 
-    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
-    fun observePlaylists(): Flow<List<PlaylistEntity>>
+    @Query(
+        """
+        SELECT p.id AS playlistId,
+               p.title AS playlistTitle,
+               p.createdAt AS createdAt,
+               pt.trackId AS trackId,
+               t.thumbnailUrl AS trackThumbnailUrl
+        FROM playlists p
+        LEFT JOIN playlist_tracks pt ON p.id = pt.playlistId
+        LEFT JOIN tracks t ON pt.trackId = t.id
+        ORDER BY p.createdAt DESC, pt.position ASC
+        """
+    )
+    fun observePlaylistsWithThumbnails(): Flow<List<PlaylistTrackRow>>
 
     @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
     fun observePlaylistById(playlistId: String): Flow<PlaylistEntity?>
@@ -315,16 +417,6 @@ interface GMusicDao {
     )
     fun observePlaylistTracks(playlistId: String): Flow<List<TrackEntity>>
 
-    @Query(
-        """
-        SELECT t.* FROM tracks t
-        INNER JOIN playlist_tracks pt ON t.id = pt.trackId
-        WHERE pt.playlistId = :playlistId
-        ORDER BY pt.position ASC
-        """
-    )
-    suspend fun getPlaylistTracksImmediate(playlistId: String): List<TrackEntity>
-
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun getNextPlaylistPosition(playlistId: String): Int
 
@@ -333,20 +425,6 @@ interface GMusicDao {
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
-
-    @Transaction
-    suspend fun replacePlaylistTrackOrder(playlistId: String, orderedTrackIds: List<String>) {
-        deleteAllTracksFromPlaylist(playlistId)
-        orderedTrackIds.forEachIndexed { index, trackId ->
-            insertPlaylistTrackCrossRef(
-                PlaylistTrackCrossRef(
-                    playlistId = playlistId,
-                    trackId = trackId,
-                    position = index
-                )
-            )
-        }
-    }
 
     // Saved Albums
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -377,9 +455,6 @@ interface GMusicDao {
     @Query("SELECT * FROM saved_artists ORDER BY savedAt DESC")
     fun observeSavedArtists(): Flow<List<SavedArtistEntity>>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM play_history WHERE trackId = :trackId)")
-    suspend fun hasPlayHistoryForTrack(trackId: String): Boolean
-
     // Stream cache
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStreamCache(cache: StreamUrlCacheEntity)
@@ -389,6 +464,9 @@ interface GMusicDao {
 
     @Query("DELETE FROM stream_url_cache WHERE videoId = :videoId")
     suspend fun invalidateStreamCache(videoId: String)
+
+    @Query("DELETE FROM stream_url_cache WHERE expiresAtMillis <= :nowMillis")
+    suspend fun pruneExpiredStreamCache(nowMillis: Long = System.currentTimeMillis())
 
     // Search history
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -420,7 +498,7 @@ interface GMusicDao {
         SearchHistoryEntity::class,
         LyricsCacheEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class GMusicDatabase : RoomDatabase() {

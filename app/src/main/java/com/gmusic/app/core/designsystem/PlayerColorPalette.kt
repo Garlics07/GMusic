@@ -1,6 +1,5 @@
 package com.gmusic.app.core.designsystem
 
-import android.graphics.Bitmap
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -8,23 +7,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
-import androidx.palette.graphics.Palette
 
 /**
- * Utility per estrarre il seed color dalla copertina
- * e generare una ColorScheme Dark 100% conforme alle tonalità M3 (Tonal Roles HCT/Lab).
+ * Utility per generare una ColorScheme Dark 100% conforme alle tonalità M3 (Tonal Roles HCT/Lab).
  */
 object MaterialYouPaletteGenerator {
-
-    fun extractSeedColor(bitmap: Bitmap): Color {
-        val palette = Palette.from(bitmap).generate()
-        val swatch = palette.vibrantSwatch
-            ?: palette.dominantSwatch
-            ?: palette.lightVibrantSwatch
-            ?: palette.mutedSwatch
-
-        return swatch?.rgb?.let { Color(it) } ?: Color(0xFF6750A4)
-    }
 
     fun createHarmonizedDarkColorScheme(seedColor: Color): ColorScheme {
         val seedArgb = seedColor.toArgb()

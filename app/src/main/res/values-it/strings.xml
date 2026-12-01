@@ -5,45 +5,28 @@
     <!-- Navigazione -->
     <string name="nav_home">Home</string>
     <string name="nav_search">Cerca</string>
-    <string name="nav_explore">Esplora</string>
     <string name="nav_library">Libreria</string>
-    <string name="nav_settings">Impostazioni</string>
 
     <!-- Saluti Home -->
     <string name="greeting_morning">Buongiorno</string>
     <string name="greeting_afternoon">Buon pomeriggio</string>
     <string name="greeting_evening">Buonasera</string>
-    <string name="greeting_night">Buonanotte</string>
 
     <!-- Sezioni Home -->
-    <string name="home_chip_all">Tutto</string>
-    <string name="home_chip_music">Musica</string>
     <string name="home_your_mixes">I tuoi mix</string>
     <string name="home_recent_plays">Riproduzioni recenti</string>
     <string name="home_made_for_you_label">FATTO PER TE</string>
-    <string name="home_made_for_you">Fatto per te</string>
     <string name="home_recommended">Consigliati per te</string>
     <string name="home_favorite_artists">I tuoi artisti preferiti</string>
     <string name="home_your_playlists">Le tue playlist</string>
     <string name="home_new_releases">Nuove uscite</string>
-    <string name="home_new_releases_for_you">Nuove uscite per te</string>
-    <string name="home_thematic_mixes">Mix tematici per te</string>
-    <string name="home_quick_picks">Scelte rapide</string>
-    <string name="home_load_more">Carica altri consigli</string>
 
     <!-- Esplora -->
-    <string name="explore_title">Esplora</string>
-    <string name="explore_charts">Classifiche Italia (Top Brani)</string>
-    <string name="explore_new_releases">Nuove uscite in Italia</string>
     <string name="explore_moods_genres">Generi e stati d\'animo</string>
     <string name="search_trending">Tendenze</string>
 
     <!-- Ricerca -->
     <string name="search_placeholder">Cosa vuoi ascoltare?</string>
-    <string name="search_recent">Ricerche recenti</string>
-    <string name="search_suggestions">Suggerimenti</string>
-    <string name="search_clear_history">Cancella cronologia</string>
-    <string name="search_load_more">Mostra altri risultati</string>
     <string name="filter_all">Tutto</string>
     <string name="filter_songs">Brani</string>
     <string name="filter_artists">Artisti</string>
@@ -51,7 +34,6 @@
     <string name="filter_playlists">Playlist</string>
 
     <!-- Libreria e Playlist -->
-    <string name="library_title">Libreria</string>
     <string name="library_history_title">Cronologia ascolti</string>
     <string name="library_clear_history">Cancella cronologia</string>
     <string name="library_clear_history_confirm">Vuoi cancellare la cronologia degli ascolti?</string>
@@ -61,12 +43,9 @@
     <string name="library_playlists">Playlist locali</string>
     <string name="library_yt_playlists">Playlist di YouTube Music</string>
     <string name="library_sync_yt">Sincronizza YouTube Music</string>
-    <string name="library_saved_albums">Album preferiti</string>
-    <string name="library_saved_artists">Artisti preferiti</string>
     <string name="library_downloads">Scaricati</string>
     <string name="library_downloaded_songs">Canzoni scaricate</string>
     <string name="library_downloads_subtitle">%1$d brani scaricati</string>
-    <string name="library_empty_downloads">Nessun brano scaricato offline.</string>
     <string name="action_download_playlist">Scarica</string>
     <string name="library_create_playlist">Nuova playlist</string>
     <string name="library_playlist_name_hint">Nome della playlist</string>
@@ -74,7 +53,6 @@
     <string name="library_delete_playlist">Elimina playlist</string>
     <string name="action_delete">Elimina</string>
     <string name="library_empty_playlists">Nessuna playlist creata. Tocca Nuova playlist per iniziare.</string>
-    <string name="library_empty_tracks">Nessun brano presente in questa raccolta.</string>
     <string name="library_track_count">%1$d brani</string>
     <string name="action_confirm">Conferma</string>
     <string name="action_cancel">Annulla</string>
@@ -85,16 +63,13 @@
     <string name="action_remove_from_playlist">Rimuovi dalla playlist</string>
 
     <!-- Pagine Dettaglio Album & Artista -->
-    <string name="album_title_header">Album</string>
     <string name="album_save_library">Salva in libreria</string>
     <string name="album_saved_library">Salvato in libreria</string>
-    <string name="album_download_all">Scarica album</string>
     <string name="artist_popular_songs">Brani popolari</string>
     <string name="artist_discography">Discografia</string>
     <string name="artist_albums">Album</string>
     <string name="artist_singles">Singoli ed EP</string>
     <string name="artist_similar">Artisti simili</string>
-    <string name="artist_start_radio">Avvia radio artista</string>
     <string name="artist_follow">Aggiungi ai preferiti</string>
     <string name="artist_following">Artista preferito</string>
     <string name="menu_go_to_artist">Vai all\'artista</string>
@@ -126,18 +101,9 @@
     <string name="library_delete_playlist_confirm_message">Sei sicuro di voler eliminare questa playlist? L\'azione non può essere annullata.</string>
     <string name="search_no_results">Nessun risultato trovato</string>
     <string name="error_stream_resolved_skip">Impossibile riprodurre il brano, passo al successivo…</string>
-    <string name="added_to_playlist_toast">Brano aggiunto alla playlist</string>
 
     <!-- Impostazioni -->
     <string name="settings_title">Impostazioni</string>
-    <string name="settings_theme">Tema e colori</string>
-    <string name="settings_language">Lingua dell\'app</string>
-    <string name="settings_language_system">Predefinita di sistema</string>
-    <string name="settings_language_it">Italiano</string>
-    <string name="settings_language_en">English</string>
-    <string name="settings_language_fr">Français</string>
-    <string name="settings_language_es">Español</string>
-    <string name="settings_adaptive_player">Colori adattivi dal brano (Adaptive Player)</string>
     <string name="settings_crossfade">Dissolvenza incrociata (Crossfade)</string>
     <string name="settings_equalizer">Equalizzatore</string>
     <string name="settings_audio_quality">Qualità audio</string>
@@ -149,7 +115,6 @@
     <string name="settings_instances">Istanze Piped / Invidious</string>
     <string name="settings_account">Account YouTube Music</string>
     <string name="settings_login">Accedi con Google</string>
-    <string name="settings_paste_cookie">Incolla cookie manualmente</string>
     <string name="settings_logout">Esci</string>
     <string name="settings_about">Informazioni su GMusic</string>
 
@@ -160,7 +125,6 @@
     <string name="auto_root_home">Home</string>
     <string name="auto_root_search">Cerca</string>
     <string name="auto_root_library">Libreria</string>
-    <string name="auto_root_history">Riproduzioni recenti</string>
     <string name="auto_root_playlists">Playlist</string>
     <string name="auto_root_liked">Canzoni preferite</string>
     <string name="auto_lib_albums">Album</string>
@@ -181,12 +145,9 @@
 
     <!-- Stringhe Impostazioni Aggiuntive -->
     <string name="settings_google_account">Account Google</string>
-    <string name="settings_privacy_title">Privacy &amp; Account YouTube</string>
     <string name="settings_sync_playback_yt">Sincronizza ascolti con cronologia YouTube</string>
     <string name="settings_sync_playback_yt_desc">Se disattivato (consigliato), i brani ascoltati in GMusic non appariranno nella cronologia di visualizzazione del tuo account Google/YouTube.</string>
     <string name="settings_privacy_search_info">Tutte le ricerche di brani, suggerimenti e la navigazione del catalogo in GMusic sono anonime al 100% e non vengono mai salvate nella cronologia del tuo account Google/YouTube.</string>
-    <string name="settings_theme_dynamic_title">Material You (Colori dinamici)</string>
-    <string name="settings_theme_dynamic_desc">L\'app adotta fedelmente i colori dinamici estratti dallo sfondo del tuo dispositivo Android (Monet), garantendo uniformità e coerenza visiva su ogni schermo.</string>
     <string name="settings_quality_high_desc">Opus itag 251 (160 kbps) preferito con fallback AAC itag 140. Nessun video decodificato (Audio Only rigoroso).</string>
     <string name="settings_eq_presets">Preset</string>
     <string name="eq_preset_normal">Normale</string>
@@ -200,7 +161,6 @@
     <string name="settings_frequency_bands">Bande di frequenza</string>
     <string name="settings_storage_used">Spazio utilizzato</string>
     <string name="settings_cache_used_format">%1$d MB utilizzati</string>
-    <string name="settings_cache_used_total_format">Spazio cache utilizzato: %1$d MB / 512 MB</string>
     <string name="settings_cache_desc">Include i file audio memorizzati nella cache LRU di riproduzione temporanea.</string>
     <string name="settings_version_format">Versione %1$s (Material Design 3)</string>
     <string name="settings_app_subtitle">Client Streaming Solo Audio • Backend YouTube Music</string>
@@ -208,7 +168,9 @@
     <string name="menu_download_track">Scarica brano</string>
     <string name="menu_remove_download">Elimina download</string>
     <string name="downloading_in_progress">Download in corso…</string>
-    <string name="settings_changelog_v305_title">v3.0.5 (Attuale) - Coda Correlata da Ricerca &amp; Shuffle/Cicla su Android Auto</string>
+    <string name="settings_changelog_v310_title">v3.1.0 (Attuale) - Ottimizzazioni, Mix Reali &amp; Android Auto</string>
+    <string name="settings_changelog_v310_desc">• Mix reali e code correlate: riproducendo mix e brani da Home o Ricerca la coda viene popolata con i veri mix e brani correlati di YouTube Music\n• Griglia Home su Android Auto e ripresa automatica: nuova Home a griglia, comandi vocali migliorati e ripresa automatica della riproduzione\n• Ottimizzazioni e pulizia codice: dipendenze snellite, APK più leggero, rimozione di file e risorse inutilizzate e maggiore fluidità generale</string>
+    <string name="settings_changelog_v305_title">v3.0.5 - Coda Correlata da Ricerca &amp; Shuffle/Cicla su Android Auto</string>
     <string name="settings_changelog_v305_desc">• Coda dai correlati nella Ricerca: riproducendo un brano dalla ricerca (Mobile, Android Auto e comandi vocali) la coda viene creata dai brani correlati invece che dai risultati di ricerca\n• Controlli Android Auto: aggiunti i pulsanti Casuale (Shuffle) e Ripeti (Cicla playlist / Cicla canzone) nella schermata In riproduzione, sincronizzati con Mobile\n• Ripetizione intelligente (Mobile e Android Auto): Cicla playlist è disponibile solo nei contesti playlist/raccolta; per brani singoli o radio è disponibile solo Cicla canzone</string>
     <string name="settings_changelog_v304_title">v3.0.4 - Privacy Totale &amp; Zero Inquinamento Cronologia YouTube</string>
     <string name="settings_changelog_v304_desc">• Ricerche anonime: ricerche brani, artisti, album e suggerimenti eseguiti senza cookie account per non inquinare la cronologia ricerche di Google/YouTube\n• Risolto il salvataggio dei nodi interni nella cronologia ricerche (tab_home, root, tab_search, tab_library, lib_liked)\n• Nuovo toggle privacy nelle Impostazioni: sincronizzazione ascolti con la cronologia YouTube disattivata per impostazione predefinita\n• Protezione ID brani: validazione rigorosa dei codici video YouTube (11 caratteri) che impedisce ricerche accidentali\n• Risoluzione ottimizzata dei nodi Android Auto</string>
@@ -234,8 +196,6 @@
     <string name="settings_changelog_v200_desc">• Riscrittura completa da zero dell\'applicazione\n• Jetpack Compose Material 3, Media3 ExoPlayer e Android Auto\n• Risolutore resiliente Opus 251 / AAC 140 con NewPipeExtractor</string>
     <string name="settings_instances_piped_csv">Istanze Piped (separate da virgola)</string>
     <string name="settings_instances_invidious_csv">Istanze Invidious (separate da virgola)</string>
-    <string name="settings_account_connected">Stato: Connesso a YouTube Music</string>
-    <string name="settings_about_desc">GMusic v%1$s • Streaming solo audio (Opus 251 / AAC 140) • 100% Material Design 3</string>
     <string name="state_on">ON</string>
     <string name="state_off">OFF</string>
 </resources>
