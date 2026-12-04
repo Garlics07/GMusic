@@ -8,6 +8,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.data.stream.StreamResolver
+import com.gmusic.app.playback.cache.HistoryProtectedCacheEvictor
 import com.gmusic.app.playback.cache.TrackPreCacheManager
 import com.gmusic.app.playback.equalizer.GMusicEqualizerManager
 import com.gmusic.app.playback.queue.AutoplayController
@@ -20,6 +21,7 @@ import com.gmusic.app.playback.state.PlaybackStatePersistenceManager
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -38,14 +40,21 @@ class PlayerEventCoordinator(
     private val persistenceManager: PlaybackStatePersistenceManager,
     private val preCacheManager: TrackPreCacheManager,
     private val queueResolutionManager: QueueResolutionManager,
-    private val autoplayController: AutoplayController
+    private val autoplayController: AutoplayController,
+    private val cacheEvictor: HistoryProtectedCacheEvictor
 ) {
-    private val retriedTrackIds = ConcurrentHashMap.newKeySet<String>()
+    private val retryAttempts = ConcurrentHashMap<String, Int>()
 
     fun attach() {
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 equalizerManager.onAudioSessionIdChanged(audioSessionId)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    player.currentMediaItem?.mediaId?.let { retryAttempts.remove(it) }
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -79,7 +88,8 @@ class PlayerEventCoordinator(
                 val currentTrack = TrackMediaItemMapper.fromMediaItem(mediaItem)
                 val isPlaylistCtx = TrackMediaItemMapper.isPlaylistContext(mediaItem)
                 queueResolutionManager.knownTracks[currentTrack.id] = currentTrack
-                retriedTrackIds.remove(currentTrack.id)
+                retryAttempts.remove(currentTrack.id)
+                cacheEvictor.markPlayed(currentTrack.id)
                 Log.i(TAG, "In riproduzione: ${currentTrack.title} - ${currentTrack.artistName} (${currentTrack.id})")
 
                 queueResolutionManager.ensureValidRepeatModeForContext(player, isPlaylistCtx)
@@ -110,10 +120,29 @@ class PlayerEventCoordinator(
                 val title = currentItem.mediaMetadata.title?.toString() ?: videoId
                 Log.e(TAG, "Errore ExoPlayer per $title ($videoId): ${error.errorCodeName}", error)
 
-                if (retriedTrackIds.add(videoId)) {
-                    Log.w(TAG, "Tentativo di ri-risoluzione e retry automatico per $videoId")
-                    val currentPos = player.currentPosition.coerceAtLeast(0L)
-                    serviceScope.launch {
+                val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                val attempt = (retryAttempts[videoId] ?: 0) + 1
+                val maxAttempts = if (isNetworkError) MAX_NETWORK_ATTEMPTS else MAX_OTHER_ATTEMPTS
+                if (attempt > maxAttempts) {
+                    retryAttempts.remove(videoId)
+                    skipAfterFailure(videoId, title)
+                    return
+                }
+                retryAttempts[videoId] = attempt
+
+                // Errori di rete: backoff 1s,2s,4s,8s... mantenendo la posizione; refresh URL dal 2° tentativo
+                // (URL scaduto o legato al vecchio IP dopo cambio rete) e per errori non di rete.
+                val refreshUrl = !isNetworkError || attempt >= 2
+                val backoffMs = if (isNetworkError) (1_000L shl (attempt - 1).coerceAtMost(3)) else 0L
+                val currentPos = player.currentPosition.coerceAtLeast(0L)
+                Log.w(TAG, "Retry $attempt/$maxAttempts per $videoId (rete=$isNetworkError, refresh=$refreshUrl, attesa=${backoffMs}ms)")
+
+                serviceScope.launch {
+                    if (backoffMs > 0) delay(backoffMs)
+                    if (player.currentMediaItem?.mediaId != videoId) return@launch
+                    if (refreshUrl) {
                         val refreshed = withContext(Dispatchers.IO) {
                             try {
                                 streamResolver.resolveStreamUrl(videoId, forceRefresh = true)
@@ -123,22 +152,15 @@ class PlayerEventCoordinator(
                                 false
                             }
                         }
-                        // Guard against the user switching tracks while forceRefresh was running
-                        if (player.currentMediaItem?.mediaId != videoId) {
-                            Log.d(TAG, "Retry ignorato: il brano attivo è cambiato rispetto a $videoId")
+                        if (player.currentMediaItem?.mediaId != videoId) return@launch
+                        if (!refreshed && !isNetworkError) {
+                            skipAfterFailure(videoId, title)
                             return@launch
                         }
-                        if (refreshed) {
-                            player.seekTo(player.currentMediaItemIndex, currentPos)
-                            player.prepare()
-                            player.play()
-                        } else {
-                            skipAfterFailure(videoId, title)
-                        }
                     }
-                } else {
-                    retriedTrackIds.remove(videoId)
-                    skipAfterFailure(videoId, title)
+                    player.seekTo(player.currentMediaItemIndex, currentPos)
+                    player.prepare()
+                    player.play()
                 }
             }
         })
@@ -158,5 +180,7 @@ class PlayerEventCoordinator(
 
     companion object {
         private const val TAG = "GMusicAudio"
+        private const val MAX_NETWORK_ATTEMPTS = 12
+        private const val MAX_OTHER_ATTEMPTS = 2
     }
 }

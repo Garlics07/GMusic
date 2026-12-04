@@ -38,6 +38,8 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 interface StreamResolver {
     suspend fun resolveStreamUrl(videoId: String, forceRefresh: Boolean = false): String
     suspend fun invalidateCache(videoId: String)
+    /** Scarta tutti gli URL in cache (es. dopo un cambio rete: gli URL googlevideo sono legati all'IP). */
+    suspend fun invalidateAll()
     suspend fun preResolve(videoId: String)
 }
 
@@ -148,6 +150,11 @@ class ChainedStreamResolver @Inject constructor(
     override suspend fun invalidateCache(videoId: String) = withContext(Dispatchers.IO) {
         memoryCache.remove(videoId)
         dao.invalidateStreamCache(videoId)
+    }
+
+    override suspend fun invalidateAll() = withContext(Dispatchers.IO) {
+        memoryCache.clear()
+        dao.clearStreamCache()
     }
 
     override suspend fun preResolve(videoId: String) {

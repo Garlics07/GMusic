@@ -182,6 +182,11 @@ data class PlaylistTrackRow(
     val trackThumbnailUrl: String?
 )
 
+data class PlayedTrackTime(
+    val trackId: String,
+    val lastPlayedAt: Long
+)
+
 data class TrackFlagProjection(
     val id: String,
     val isLiked: Boolean,
@@ -461,6 +466,15 @@ interface GMusicDao {
 
     @Query("SELECT * FROM stream_url_cache WHERE videoId = :videoId AND expiresAtMillis > :nowMillis LIMIT 1")
     suspend fun getValidStreamCache(videoId: String, nowMillis: Long = System.currentTimeMillis()): StreamUrlCacheEntity?
+
+    @Query("DELETE FROM stream_url_cache")
+    suspend fun clearStreamCache()
+
+    @Query("SELECT trackId, MAX(playedAt) AS lastPlayedAt FROM play_history WHERE playedAt >= :since GROUP BY trackId")
+    suspend fun getRecentPlayedTrackTimes(since: Long): List<PlayedTrackTime>
+
+    @Query("SELECT id FROM tracks WHERE isDownloaded = 1")
+    suspend fun getDownloadedTrackIds(): List<String>
 
     @Query("DELETE FROM stream_url_cache WHERE videoId = :videoId")
     suspend fun invalidateStreamCache(videoId: String)

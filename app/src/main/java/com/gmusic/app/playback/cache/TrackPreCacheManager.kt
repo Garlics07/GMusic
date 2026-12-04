@@ -10,6 +10,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.gmusic.app.data.stream.StreamResolver
@@ -25,10 +26,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
- * Proactively resolves stream URLs for the next 2 queued tracks concurrently
- * and caches a 768 KB head into [SimpleCache] with clean cancellation support.
+ * Tiene "in memoria" i prossimi brani della coda: pre-risolve gli URL dei prossimi
+ * [FULL_CACHE_COUNT] + [HEAD_CACHE_COUNT] brani, scarica per intero i primi [FULL_CACHE_COUNT]
+ * in [SimpleCache] e solo la testa (1 MB) dei successivi. I brani della coda sono protetti
+ * dall'eviction per [HistoryProtectedCacheEvictor.QUEUE_PROTECTION_MS].
+ * Il job è cancellabile a ogni cambio brano ([CacheWriter.cancel]).
  */
 @OptIn(UnstableApi::class)
 class TrackPreCacheManager(
@@ -36,9 +41,15 @@ class TrackPreCacheManager(
     private val okHttpClient: OkHttpClient,
     private val simpleCache: SimpleCache,
     private val streamResolver: StreamResolver,
-    private val cacheKeyFactory: CacheKeyFactory
+    private val cacheKeyFactory: CacheKeyFactory,
+    private val cacheEvictor: HistoryProtectedCacheEvictor
 ) {
     private var preCacheJob: Job? = null
+
+    private val preCacheHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
 
     fun schedulePreCache(player: Player) {
         val currentIndex = player.currentMediaItemIndex
@@ -48,16 +59,23 @@ class TrackPreCacheManager(
             return
         }
 
-        val targetMediaIds = listOf(currentIndex + 1, currentIndex + 2)
+        val targets = (1..(FULL_CACHE_COUNT + HEAD_CACHE_COUNT))
+            .map { currentIndex + it }
             .filter { it in 0 until totalCount }
-            .mapNotNull { idx -> player.getMediaItemAt(idx).mediaId.takeIf { it.isNotBlank() } }
+            .mapNotNull { idx ->
+                player.getMediaItemAt(idx).mediaId.takeIf { it.isNotBlank() }
+            }
             .distinct()
+            .mapIndexed { order, id -> id to (order < FULL_CACHE_COUNT) }
 
         preCacheJob?.cancel()
-        if (targetMediaIds.isEmpty()) return
+        if (targets.isEmpty()) return
+
+        val protectUntil = System.currentTimeMillis() + HistoryProtectedCacheEvictor.QUEUE_PROTECTION_MS
+        targets.forEach { (id, _) -> cacheEvictor.protect(id, protectUntil) }
 
         preCacheJob = serviceScope.launch(Dispatchers.IO) {
-            preResolveAndCacheHeads(targetMediaIds)
+            preResolveAndCache(targets)
         }
     }
 
@@ -66,62 +84,51 @@ class TrackPreCacheManager(
         preCacheJob = null
     }
 
-    private suspend fun preResolveAndCacheHeads(targetMediaIds: List<String>) = withContext(Dispatchers.IO) {
-        // 1. Pre-resolve upcoming stream URLs concurrently
-        val resolvedUrls = coroutineScope {
-            targetMediaIds.map { mediaId ->
+    private suspend fun preResolveAndCache(targets: List<Pair<String, Boolean>>) = withContext(Dispatchers.IO) {
+        val resolved = coroutineScope {
+            targets.map { (mediaId, full) ->
                 async {
-                    mediaId to runCatching {
-                        streamResolver.resolveStreamUrl(mediaId, forceRefresh = false)
-                    }.getOrNull()
+                    Triple(
+                        mediaId,
+                        full,
+                        runCatching { streamResolver.resolveStreamUrl(mediaId, forceRefresh = false) }.getOrNull()
+                    )
                 }
             }.awaitAll()
         }
 
-        val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(simpleCache)
-            .setUpstreamDataSourceFactory(okHttpFactory)
+            .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(preCacheHttpClient))
             .setCacheKeyFactory(cacheKeyFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        // 2. Pre-cache only the initial 768 KB head for instant start without saturating SimpleCache
-        for ((mediaId, resolvedUrl) in resolvedUrls) {
-            if (!coroutineContext.isActive) break
+        for ((mediaId, full, resolvedUrl) in resolved) {
+            if (!isActive) break
             if (resolvedUrl.isNullOrBlank()) continue
-
-            val cachedBytes = simpleCache.getCachedBytes(mediaId, 0L, PRECACHE_HEAD_BYTES)
-            if (cachedBytes >= PRECACHE_HEAD_BYTES) {
-                continue
-            }
+            if (isAlreadyCached(mediaId, full)) continue
 
             val cacheDataSource = cacheDataSourceFactory.createDataSource()
-            val ua = PlayerUserAgentHelper.forStreamUrl(resolvedUrl)
             val dataSpec = DataSpec.Builder()
                 .setUri(Uri.parse(resolvedUrl))
-                .setHttpRequestHeaders(mapOf("User-Agent" to ua))
+                .setHttpRequestHeaders(mapOf("User-Agent" to PlayerUserAgentHelper.forStreamUrl(resolvedUrl)))
                 .setKey(mediaId)
-                .setLength(PRECACHE_HEAD_BYTES)
+                .setLength(if (full) C.LENGTH_UNSET.toLong() else HEAD_BYTES)
                 .build()
 
-            val writer = CacheWriter(
-                cacheDataSource,
-                dataSpec,
-                ByteArray(BUFFER_SIZE_BYTES),
-                null
-            )
+            val writer = CacheWriter(cacheDataSource, dataSpec, ByteArray(BUFFER_SIZE_BYTES), null)
             val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
                 writer.cancel()
                 runCatching { cacheDataSource.close() }
             }
             try {
-                Log.d(TAG, "Pre-caching 768KB head for $mediaId")
+                Log.d(TAG, "Pre-cache ${if (full) "completa" else "testa 1MB"} per $mediaId")
                 writer.cache()
             } catch (e: CancellationException) {
                 writer.cancel()
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Pre-cache partial or failed for $mediaId: ${e.message}")
+                Log.w(TAG, "Pre-cache parziale o fallita per $mediaId: ${e.message}")
             } finally {
                 cancelHandle?.dispose()
                 runCatching { cacheDataSource.close() }
@@ -129,9 +136,20 @@ class TrackPreCacheManager(
         }
     }
 
+    private fun isAlreadyCached(mediaId: String, full: Boolean): Boolean {
+        val contentLength = ContentMetadata.getContentLength(simpleCache.getContentMetadata(mediaId))
+        if (full) {
+            return contentLength != C.LENGTH_UNSET.toLong() &&
+                simpleCache.getCachedBytes(mediaId, 0L, contentLength) >= contentLength
+        }
+        return simpleCache.getCachedBytes(mediaId, 0L, HEAD_BYTES) >= HEAD_BYTES
+    }
+
     companion object {
         private const val TAG = "GMusicAudio"
-        private const val PRECACHE_HEAD_BYTES = 768L * 1024L
+        private const val FULL_CACHE_COUNT = 3
+        private const val HEAD_CACHE_COUNT = 2
+        private const val HEAD_BYTES = 1024L * 1024L
         private const val BUFFER_SIZE_BYTES = 64 * 1024
     }
 }

@@ -78,7 +78,8 @@ object DownloadModule {
         simpleCache: SimpleCache,
         okHttpClient: OkHttpClient,
         streamResolver: StreamResolver,
-        dao: GMusicDao
+        dao: GMusicDao,
+        cacheEvictor: com.gmusic.app.playback.cache.HistoryProtectedCacheEvictor
     ): DownloadManager {
         val dbProvider = StandaloneDatabaseProvider(context)
         val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
@@ -120,6 +121,7 @@ object DownloadModule {
                     val trackId = download.request.id
                     val completed = download.state == Download.STATE_COMPLETED
                     ioScope.launch {
+                        cacheEvictor.setDownloaded(trackId, completed)
                         dao.setTrackDownloaded(trackId, completed)
                     }
                 }

@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.room.Room
 import androidx.room.migration.Migration
@@ -19,7 +18,10 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import com.gmusic.app.playback.cache.HistoryProtectedCacheEvictor
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.TimeUnit
 import javax.inject.Qualifier
 import javax.inject.Singleton
@@ -121,9 +123,26 @@ object AppModule {
     @OptIn(UnstableApi::class)
     @Provides
     @Singleton
-    fun provideSimpleCache(@ApplicationContext context: Context): SimpleCache {
+    fun provideCacheEvictor(dao: GMusicDao): HistoryProtectedCacheEvictor {
+        val evictor = HistoryProtectedCacheEvictor(1024L * 1024L * 1024L) // 1 GB, cronologia 24h protetta
+        runCatching {
+            runBlocking(Dispatchers.IO) {
+                val since = System.currentTimeMillis() - HistoryProtectedCacheEvictor.HISTORY_PROTECTION_MS
+                val history = dao.getRecentPlayedTrackTimes(since).associate { it.trackId to it.lastPlayedAt }
+                evictor.loadInitialState(history, dao.getDownloadedTrackIds())
+            }
+        }
+        return evictor
+    }
+
+    @OptIn(UnstableApi::class)
+    @Provides
+    @Singleton
+    fun provideSimpleCache(
+        @ApplicationContext context: Context,
+        evictor: HistoryProtectedCacheEvictor
+    ): SimpleCache {
         val cacheDir = File(context.cacheDir, "gmusic_audio_cache")
-        val evictor = LeastRecentlyUsedCacheEvictor(512L * 1024L * 1024L) // 512 MB LRU
         val dbProvider = StandaloneDatabaseProvider(context)
         return SimpleCache(cacheDir, evictor, dbProvider)
     }

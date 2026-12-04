@@ -20,11 +20,13 @@ import com.gmusic.app.playback.auto.AndroidAutoBrowseTree
 import com.gmusic.app.playback.auto.AutoArtworkCache
 import com.gmusic.app.playback.auto.AutoMediaItemFactory
 import com.gmusic.app.playback.auto.AutoSearchAndVoiceHandler
+import com.gmusic.app.playback.cache.HistoryProtectedCacheEvictor
 import com.gmusic.app.playback.cache.TrackPreCacheManager
 import com.gmusic.app.playback.crossfade.CrossfadeController
 import com.gmusic.app.playback.equalizer.GMusicEqualizerManager
 import com.gmusic.app.playback.player.GMusicPlayerFactory
 import com.gmusic.app.playback.player.PlayerEventCoordinator
+import com.gmusic.app.playback.player.PlaybackNetworkMonitor
 import com.gmusic.app.playback.queue.AutoplayController
 import com.gmusic.app.playback.queue.QueueResolutionManager
 import com.gmusic.app.playback.session.GMusicLibrarySessionCallback
@@ -46,6 +48,7 @@ class GMusicMediaLibraryService : MediaLibraryService() {
 
     @Inject lateinit var okHttpClient: OkHttpClient
     @Inject lateinit var simpleCache: SimpleCache
+    @Inject lateinit var cacheEvictor: HistoryProtectedCacheEvictor
     @Inject lateinit var streamResolver: StreamResolver
     @Inject lateinit var musicRepository: MusicRepository
     @Inject lateinit var settingsDataStore: SettingsDataStore
@@ -57,6 +60,7 @@ class GMusicMediaLibraryService : MediaLibraryService() {
     private lateinit var player: ExoPlayer
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var crossfadeController: CrossfadeController? = null
+    private var networkMonitor: PlaybackNetworkMonitor? = null
 
     private lateinit var persistenceManager: PlaybackStatePersistenceManager
     private lateinit var preCacheManager: TrackPreCacheManager
@@ -99,7 +103,8 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             okHttpClient = okHttpClient,
             simpleCache = simpleCache,
             streamResolver = streamResolver,
-            cacheKeyFactory = playerFactory.cacheKeyFactory
+            cacheKeyFactory = playerFactory.cacheKeyFactory,
+            cacheEvictor = cacheEvictor
         )
         persistenceManager = PlaybackStatePersistenceManager(
             serviceScope = serviceScope,
@@ -145,8 +150,17 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             persistenceManager = persistenceManager,
             preCacheManager = preCacheManager,
             queueResolutionManager = queueResolutionManager,
-            autoplayController = autoplayController
+            autoplayController = autoplayController,
+            cacheEvictor = cacheEvictor
         ).attach()
+
+        networkMonitor = PlaybackNetworkMonitor(
+            context = this,
+            scope = serviceScope,
+            player = player,
+            okHttpClient = okHttpClient,
+            streamResolver = streamResolver
+        ).also { it.start() }
 
         serviceScope.launch {
             persistenceManager.restoreSavedPlaybackStateIfNeeded(player) {
@@ -233,6 +247,7 @@ class GMusicMediaLibraryService : MediaLibraryService() {
         } catch (_: Exception) {
         }
         crossfadeController?.release()
+        networkMonitor?.release()
         preCacheManager.cancel()
         persistenceManager.release()
         sessionControlsManager.release()

@@ -17,7 +17,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.gmusic.app.data.stream.StreamResolver
 import com.gmusic.app.playback.queue.TrackMediaItemMapper
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -37,8 +41,31 @@ class GMusicPlayerFactory(
         dataSpec.key ?: extractVideoIdOrUri(dataSpec.uri)
     }
 
+    /** Client dedicato allo streaming: timeout stretti per non restare fermi su socket morti. */
+    private val playerHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    /**
+     * Più retry di rete (6) ma fallimento immediato su 403/404/410: l'URL è scaduto/legato a un altro IP
+     * e va ri-risolto da [PlayerEventCoordinator], non ritentato a vuoto.
+     */
+    private class StreamLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(6) {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val ex = loadErrorInfo.exception
+            if (ex is HttpDataSource.InvalidResponseCodeException &&
+                (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410)
+            ) {
+                return C.TIME_UNSET
+            }
+            return super.getRetryDelayMsFor(loadErrorInfo)
+        }
+    }
+
     fun create(): ExoPlayer {
-        val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
+        val okHttpFactory = OkHttpDataSource.Factory(playerHttpClient)
             .setDefaultRequestProperties(mapOf("User-Agent" to PlayerUserAgentHelper.DEFAULT_USER_AGENT))
 
         val resolvingFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec: DataSpec ->
@@ -69,11 +96,12 @@ class GMusicPlayerFactory(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* minBufferMs = */ 60_000,
+                /* maxBufferMs = */ 240_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         val audioAttributes = AudioAttributes.Builder()
@@ -82,7 +110,9 @@ class GMusicPlayerFactory(
             .build()
 
         return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory)
+                    .setLoadErrorHandlingPolicy(StreamLoadErrorPolicy())
+            )
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
