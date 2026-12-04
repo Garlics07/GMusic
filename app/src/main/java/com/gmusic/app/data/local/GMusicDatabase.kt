@@ -1,5 +1,6 @@
 package com.gmusic.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -10,6 +11,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.gmusic.app.domain.model.AlbumSummary
 import com.gmusic.app.domain.model.ArtistSummary
 import com.gmusic.app.domain.model.Track
@@ -68,7 +71,6 @@ data class TrackEntity(
 @Entity(
     tableName = "play_history",
     indices = [
-        Index(value = ["trackId"]),
         Index(value = ["playedAt"]),
         Index(value = ["trackId", "playedAt"])
     ]
@@ -76,10 +78,14 @@ data class TrackEntity(
 data class PlayHistoryEntity(
     @PrimaryKey(autoGenerate = true) val historyId: Long = 0,
     val trackId: String,
-    val playedAt: Long = System.currentTimeMillis()
+    val playedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "1") val isLocalPlayback: Boolean = true
 )
 
-@Entity(tableName = "stream_url_cache")
+@Entity(
+    tableName = "stream_url_cache",
+    indices = [Index(value = ["expiresAtMillis"])]
+)
 data class StreamUrlCacheEntity(
     @PrimaryKey val videoId: String,
     val streamUrl: String,
@@ -90,7 +96,10 @@ data class StreamUrlCacheEntity(
     val resolverSource: String
 )
 
-@Entity(tableName = "playlists")
+@Entity(
+    tableName = "playlists",
+    indices = [Index(value = ["createdAt"])]
+)
 data class PlaylistEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -102,7 +111,6 @@ data class PlaylistEntity(
     tableName = "playlist_tracks",
     primaryKeys = ["playlistId", "trackId"],
     indices = [
-        Index(value = ["playlistId"]),
         Index(value = ["trackId"]),
         Index(value = ["playlistId", "position"])
     ]
@@ -182,11 +190,6 @@ data class PlaylistTrackRow(
     val trackThumbnailUrl: String?
 )
 
-data class PlayedTrackTime(
-    val trackId: String,
-    val lastPlayedAt: Long
-)
-
 data class TrackFlagProjection(
     val id: String,
     val isLiked: Boolean,
@@ -197,6 +200,9 @@ data class TrackFlagProjection(
 interface GMusicDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTrackIgnore(track: TrackEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTracksIgnore(tracks: List<TrackEntity>): List<Long>
 
     @Query(
         """
@@ -251,6 +257,28 @@ interface GMusicDao {
         }
     }
 
+    @Transaction
+    suspend fun upsertTracksPreservingFlags(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val entities = tracks.map { TrackEntity.fromDomain(it) }
+        val rowIds = insertTracksIgnore(entities)
+        for (i in tracks.indices) {
+            if (rowIds.getOrNull(i) == -1L) {
+                val track = tracks[i]
+                updateTrackMetadata(
+                    id = track.id,
+                    title = track.title,
+                    artistName = track.artistName,
+                    artistId = track.artistId,
+                    albumTitle = track.albumTitle,
+                    albumId = track.albumId,
+                    thumbnailUrl = track.thumbnailUrl,
+                    durationSeconds = track.durationSeconds
+                )
+            }
+        }
+    }
+
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun getTrackById(id: String): TrackEntity?
 
@@ -262,6 +290,19 @@ interface GMusicDao {
 
     @Query("UPDATE tracks SET isLiked = :liked, likedTimestamp = :timestamp WHERE id = :trackId")
     suspend fun setTrackLiked(trackId: String, liked: Boolean, timestamp: Long?)
+
+    @Transaction
+    suspend fun toggleTrackLike(track: Track, timestamp: Long = System.currentTimeMillis()): Boolean {
+        upsertTrackPreservingFlags(track)
+        val current = getTrackById(track.id)?.isLiked ?: false
+        val newLiked = !current
+        setTrackLiked(
+            trackId = track.id,
+            liked = newLiked,
+            timestamp = if (newLiked) timestamp else null
+        )
+        return newLiked
+    }
 
     @Query("SELECT * FROM tracks WHERE isLiked = 1 ORDER BY likedTimestamp DESC")
     fun observeLikedTracks(): Flow<List<TrackEntity>>
@@ -278,85 +319,127 @@ interface GMusicDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlayHistory(entry: PlayHistoryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlayHistoryBatch(entries: List<PlayHistoryEntity>)
+
     @Query("SELECT trackId FROM play_history WHERE playedAt >= :sinceTimestamp ORDER BY playedAt DESC")
     suspend fun getRecentPlayedTrackIds(sinceTimestamp: Long): List<String>
 
+    @Query("SELECT DISTINCT trackId FROM play_history WHERE isLocalPlayback = 1 AND playedAt >= :sinceTimestamp")
+    suspend fun getLocalHistoryTrackIdsSince(sinceTimestamp: Long): List<String>
+
+    @Query("SELECT * FROM play_history WHERE isLocalPlayback = 1 AND playedAt >= :sinceTimestamp ORDER BY playedAt DESC")
+    suspend fun getLocalPlayHistorySince(sinceTimestamp: Long): List<PlayHistoryEntity>
+
+    @Query(
+        """
+        DELETE FROM play_history
+        WHERE historyId NOT IN (
+            SELECT historyId FROM play_history ORDER BY playedAt DESC LIMIT :keepCount
+        )
+        """
+    )
+    suspend fun pruneOldPlayHistory(keepCount: Int = 500)
+
     @Transaction
     suspend fun syncRemotePlayHistory(remoteTracks: List<Track>, baseTime: Long) {
-        val threshold = baseTime - (15 * 60 * 1000L)
-        val recentLocalIds = getRecentPlayedTrackIds(threshold)
+        if (remoteTracks.isEmpty()) return
+
+        val cutoff24h = baseTime - 24L * 60L * 60L * 1000L
+        val recentLocalPlays = getLocalPlayHistorySince(cutoff24h)
 
         clearPlayHistory()
 
-        // Reinserisci gli ascolti locali degli ultimi 15 minuti in cima
-        recentLocalIds.distinct().forEachIndexed { idx, trackId ->
-            insertPlayHistory(
-                PlayHistoryEntity(
-                    trackId = trackId,
-                    playedAt = baseTime + 10_000L - (idx * 500L)
-                )
+        // Preserva tutti gli ascolti locali delle ultime 24 ore con i loro timestamp reali
+        if (recentLocalPlays.isNotEmpty()) {
+            insertPlayHistoryBatch(
+                recentLocalPlays.map { entry ->
+                    PlayHistoryEntity(
+                        trackId = entry.trackId,
+                        playedAt = entry.playedAt,
+                        isLocalPlayback = true
+                    )
+                }
             )
         }
 
-        // Inserisci i brani della cronologia ufficiale di YouTube Music in ordine
-        remoteTracks.forEachIndexed { index, track ->
-            upsertTrackPreservingFlags(track)
-            insertPlayHistory(
+        // Inserisci i brani remoti strettamente PRIMA della finestra locale di 24 ore
+        upsertTracksPreservingFlags(remoteTracks)
+        val remoteStartTime = cutoff24h - 60_000L
+        insertPlayHistoryBatch(
+            remoteTracks.mapIndexed { index, track ->
                 PlayHistoryEntity(
                     trackId = track.id,
-                    playedAt = baseTime - (index * 1000L)
+                    playedAt = remoteStartTime - (index * 1000L),
+                    isLocalPlayback = false
                 )
-            )
-        }
+            }
+        )
     }
 
     @Transaction
     suspend fun syncRemoteLibraryData(
-        remoteLikes: List<Track>,
-        remoteHistory: List<Track>,
-        remoteAlbums: List<AlbumSummary>,
-        remoteArtists: List<ArtistSummary>,
+        remoteLikes: List<Track>?,
+        remoteHistory: List<Track>?,
+        remoteAlbums: List<AlbumSummary>?,
+        remoteArtists: List<ArtistSummary>?,
         baseTime: Long
     ) {
-        remoteLikes.forEachIndexed { index, track ->
-            upsertTrackPreservingFlags(track)
-            val existing = getTrackById(track.id)
-            if (existing == null || !existing.isLiked) {
-                setTrackLiked(
-                    trackId = track.id,
-                    liked = true,
-                    timestamp = baseTime - (index * 1000L)
-                )
+        if (!remoteLikes.isNullOrEmpty()) {
+            upsertTracksPreservingFlags(remoteLikes)
+            val existingFlags = remoteLikes.map { it.id }
+                .distinct()
+                .chunked(500)
+                .flatMap { chunk -> getTrackFlagsByIds(chunk) }
+                .associateBy { it.id }
+
+            remoteLikes.forEachIndexed { index, track ->
+                val existing = existingFlags[track.id]
+                if (existing == null || !existing.isLiked) {
+                    setTrackLiked(
+                        trackId = track.id,
+                        liked = true,
+                        timestamp = baseTime - (index * 1000L)
+                    )
+                }
             }
         }
 
-        syncRemotePlayHistory(remoteHistory, baseTime)
+        if (!remoteHistory.isNullOrEmpty()) {
+            syncRemotePlayHistory(remoteHistory, baseTime)
+        }
 
-        remoteAlbums.forEachIndexed { index, alb ->
-            upsertSavedAlbum(
-                SavedAlbumEntity(
-                    id = alb.id,
-                    title = alb.title,
-                    artistName = alb.artistName,
-                    artistId = alb.artistId,
-                    year = alb.year,
-                    thumbnailUrl = alb.thumbnailUrl,
-                    savedAt = baseTime - (index * 1000L)
-                )
+        if (!remoteAlbums.isNullOrEmpty()) {
+            upsertSavedAlbums(
+                remoteAlbums.mapIndexed { index, alb ->
+                    SavedAlbumEntity(
+                        id = alb.id,
+                        title = alb.title,
+                        artistName = alb.artistName,
+                        artistId = alb.artistId,
+                        year = alb.year,
+                        thumbnailUrl = alb.thumbnailUrl,
+                        savedAt = baseTime - (index * 1000L)
+                    )
+                }
             )
         }
 
-        clearSavedArtists()
-        remoteArtists.forEachIndexed { index, art ->
-            upsertSavedArtist(
-                SavedArtistEntity(
-                    id = art.id,
-                    name = art.name,
-                    subscribersText = art.subscribersText,
-                    thumbnailUrl = art.thumbnailUrl,
-                    savedAt = baseTime - (index * 1000L)
+        if (remoteArtists != null) {
+            clearSavedArtists()
+            if (remoteArtists.isNotEmpty()) {
+                upsertSavedArtists(
+                    remoteArtists.mapIndexed { index, art ->
+                        SavedArtistEntity(
+                            id = art.id,
+                            name = art.name,
+                            subscribersText = art.subscribersText,
+                            thumbnailUrl = art.thumbnailUrl,
+                            savedAt = baseTime - (index * 1000L)
+                        )
+                    }
                 )
-            )
+            }
         }
     }
 
@@ -428,12 +511,28 @@ interface GMusicDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistTrackCrossRef(ref: PlaylistTrackCrossRef)
 
+    @Transaction
+    suspend fun addTrackToPlaylist(playlistId: String, track: Track) {
+        upsertTrackPreservingFlags(track)
+        val nextPos = getNextPlaylistPosition(playlistId)
+        insertPlaylistTrackCrossRef(
+            PlaylistTrackCrossRef(
+                playlistId = playlistId,
+                trackId = track.id,
+                position = nextPos
+            )
+        )
+    }
+
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
 
     // Saved Albums
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSavedAlbum(album: SavedAlbumEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedAlbums(albums: List<SavedAlbumEntity>)
 
     @Query("DELETE FROM saved_albums WHERE id = :albumId")
     suspend fun deleteSavedAlbum(albumId: String)
@@ -447,6 +546,9 @@ interface GMusicDao {
     // Saved Artists
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSavedArtist(artist: SavedArtistEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedArtists(artists: List<SavedArtistEntity>)
 
     @Query("DELETE FROM saved_artists WHERE id = :artistId")
     suspend fun deleteSavedArtist(artistId: String)
@@ -467,17 +569,11 @@ interface GMusicDao {
     @Query("SELECT * FROM stream_url_cache WHERE videoId = :videoId AND expiresAtMillis > :nowMillis LIMIT 1")
     suspend fun getValidStreamCache(videoId: String, nowMillis: Long = System.currentTimeMillis()): StreamUrlCacheEntity?
 
-    @Query("DELETE FROM stream_url_cache")
-    suspend fun clearStreamCache()
-
-    @Query("SELECT trackId, MAX(playedAt) AS lastPlayedAt FROM play_history WHERE playedAt >= :since GROUP BY trackId")
-    suspend fun getRecentPlayedTrackTimes(since: Long): List<PlayedTrackTime>
-
-    @Query("SELECT id FROM tracks WHERE isDownloaded = 1")
-    suspend fun getDownloadedTrackIds(): List<String>
-
     @Query("DELETE FROM stream_url_cache WHERE videoId = :videoId")
     suspend fun invalidateStreamCache(videoId: String)
+
+    @Query("DELETE FROM stream_url_cache")
+    suspend fun clearAllStreamUrlCache()
 
     @Query("DELETE FROM stream_url_cache WHERE expiresAtMillis <= :nowMillis")
     suspend fun pruneExpiredStreamCache(nowMillis: Long = System.currentTimeMillis())
@@ -498,6 +594,9 @@ interface GMusicDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLyricsCache(cache: LyricsCacheEntity)
+
+    @Query("DELETE FROM lyrics_cache WHERE hasLyrics = 0 AND cachedAt < :cutoffMs")
+    suspend fun pruneExpiredNegativeLyrics(cutoffMs: Long)
 }
 
 @Database(
@@ -512,9 +611,73 @@ interface GMusicDao {
         SearchHistoryEntity::class,
         LyricsCacheEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class GMusicDatabase : RoomDatabase() {
     abstract fun dao(): GMusicDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `saved_albums` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `artistName` TEXT NOT NULL, `artistId` TEXT, `year` TEXT, `thumbnailUrl` TEXT NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `saved_artists` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `subscribersText` TEXT, `thumbnailUrl` TEXT NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tracks_isLiked_likedTimestamp` ON `tracks` (`isLiked`, `likedTimestamp`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_tracks_isDownloaded_title` ON `tracks` (`isDownloaded`, `title`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_play_history_trackId_playedAt` ON `play_history` (`trackId`, `playedAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_playlist_tracks_playlistId_position` ON `playlist_tracks` (`playlistId`, `position`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_saved_albums_savedAt` ON `saved_albums` (`savedAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_saved_artists_savedAt` ON `saved_artists` (`savedAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_search_history_searchedAt` ON `search_history` (`searchedAt`)"
+                )
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `play_history` ADD COLUMN `isLocalPlayback` INTEGER NOT NULL DEFAULT 1"
+                )
+                db.execSQL(
+                    "DROP INDEX IF EXISTS `index_play_history_trackId`"
+                )
+                db.execSQL(
+                    "DROP INDEX IF EXISTS `index_playlist_tracks_playlistId`"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_stream_url_cache_expiresAtMillis` ON `stream_url_cache` (`expiresAtMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_playlists_createdAt` ON `playlists` (`createdAt`)"
+                )
+            }
+        }
+    }
 }

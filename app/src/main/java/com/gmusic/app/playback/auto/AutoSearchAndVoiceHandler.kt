@@ -14,16 +14,18 @@ import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaSession
 import com.gmusic.app.R
 import com.gmusic.app.data.repository.MusicRepository
+import com.gmusic.app.domain.model.Track
 import com.gmusic.app.playback.queue.AutoplayController
 import com.gmusic.app.playback.queue.QueueResolutionManager
 import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import com.google.common.collect.ImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
- * Handles Android Auto text/voice search ([onSearch], [onGetSearchResult]) and
+ * Handles Android Auto text/voice search ([handleOnSearch], [handleGetSearchResult]) and
  * structured Google Assistant / MediaStore voice playback requests without blocking on artwork downloads.
  */
 class AutoSearchAndVoiceHandler(
@@ -67,7 +69,14 @@ class AutoSearchAndVoiceHandler(
         Log.i(TAG, "Android Auto onSearch: query='$query', effective='$effectiveQuery'")
 
         val groupedItems = if (effectiveQuery.isNotBlank()) {
-            executeGroupedAutoSearch(effectiveQuery)
+            try {
+                executeGroupedAutoSearch(effectiveQuery)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Android Auto search failed: ${e.message}")
+                emptyList()
+            }
         } else {
             emptyList()
         }
@@ -94,10 +103,17 @@ class AutoSearchAndVoiceHandler(
         val results = if (cacheMatches) {
             lastSearchResults
         } else if (effectiveQuery.isNotBlank()) {
-            executeGroupedAutoSearch(effectiveQuery).also {
-                lastSearchQuery = query
-                lastEffectiveSearchQuery = effectiveQuery
-                lastSearchResults = it
+            try {
+                executeGroupedAutoSearch(effectiveQuery).also {
+                    lastSearchQuery = query
+                    lastEffectiveSearchQuery = effectiveQuery
+                    lastSearchResults = it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Android Auto getSearchResult failed: ${e.message}")
+                emptyList()
             }
         } else {
             emptyList()
@@ -140,12 +156,19 @@ class AutoSearchAndVoiceHandler(
         player: Player
     ): MediaSession.MediaItemsWithStartPosition {
         Log.i(TAG, "Risoluzione comando vocale: focus=${request.focus}, query='${request.primaryQuery}'")
-        return when (request.focus) {
-            VoiceFocus.EMPTY -> resolveEmptyVoiceQuery(player)
-            VoiceFocus.ARTIST -> resolveArtistVoiceQuery(request, player)
-            VoiceFocus.ALBUM -> resolveAlbumVoiceQuery(request, player)
-            VoiceFocus.PLAYLIST -> resolvePlaylistVoiceQuery(request, player)
-            VoiceFocus.AUDIO, VoiceFocus.GENRE, VoiceFocus.GENERAL -> resolveAudioOrGeneralVoiceQuery(request, player)
+        return try {
+            when (request.focus) {
+                VoiceFocus.EMPTY -> resolveEmptyVoiceQuery(player)
+                VoiceFocus.ARTIST -> resolveArtistVoiceQuery(request, player)
+                VoiceFocus.ALBUM -> resolveAlbumVoiceQuery(request, player)
+                VoiceFocus.PLAYLIST -> resolvePlaylistVoiceQuery(request, player)
+                VoiceFocus.AUDIO, VoiceFocus.GENRE, VoiceFocus.GENERAL -> resolveAudioOrGeneralVoiceQuery(request, player)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Voice playback resolution failed, falling back to local/saved queue: ${e.message}")
+            resolveOfflineOrSavedFallback(request.primaryQuery, player)
         }
     }
 
@@ -156,7 +179,13 @@ class AutoSearchAndVoiceHandler(
             val startPos = player.currentPosition.coerceAtLeast(0L)
             return MediaSession.MediaItemsWithStartPosition(currentItems, startIdx, startPos)
         }
-        val resumed = queueResolutionManager.loadResumptionQueue()
+        val resumed = try {
+            queueResolutionManager.loadResumptionQueue()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
+        }
         val firstIsPlaylist = TrackMediaItemMapper.isPlaylistContext(resumed.mediaItems.firstOrNull())
         queueResolutionManager.ensureValidRepeatModeForContext(player, firstIsPlaylist)
         autoplayController.updateContextForQueue(resumed.mediaItems)
@@ -170,15 +199,29 @@ class AutoSearchAndVoiceHandler(
         val artistQuery = request.artist?.takeIf { it.isNotBlank() } ?: request.primaryQuery
         if (artistQuery.isBlank()) return resolveEmptyVoiceQuery(player)
 
-        val full = withContext(Dispatchers.IO) {
-            musicRepository.searchAllCategories(artistQuery, "artists")
+        val full = try {
+            withContext(Dispatchers.IO) {
+                musicRepository.searchAllCategories(artistQuery, "artists")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Artist voice search failed: ${e.message}")
+            null
         }
-        val art = full.artists.firstOrNull()
+        val art = full?.artists?.firstOrNull()
         if (art != null) {
-            val tracks = withContext(Dispatchers.IO) {
-                musicRepository.fetchArtistDiscography(art.id, art.name).ifEmpty {
-                    musicRepository.fetchArtistDetail(art.id, art.name).popularTracks
+            val tracks = try {
+                withContext(Dispatchers.IO) {
+                    musicRepository.fetchArtistDiscography(art.id, art.name).ifEmpty {
+                        musicRepository.fetchArtistDetail(art.id, art.name).popularTracks
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Artist discography voice fetch failed: ${e.message}")
+                emptyList()
             }
             if (tracks.isNotEmpty()) {
                 autoplayController.setArtistContext(art.name, art.id)
@@ -204,13 +247,27 @@ class AutoSearchAndVoiceHandler(
         val albumQuery = listOfNotNull(albumPart, artistPart).joinToString(" ").ifBlank { request.primaryQuery }
         if (albumQuery.isBlank()) return resolveEmptyVoiceQuery(player)
 
-        val full = withContext(Dispatchers.IO) {
-            musicRepository.searchAllCategories(albumQuery, "albums")
+        val full = try {
+            withContext(Dispatchers.IO) {
+                musicRepository.searchAllCategories(albumQuery, "albums")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Album voice search failed: ${e.message}")
+            null
         }
-        val album = full.albums.firstOrNull()
+        val album = full?.albums?.firstOrNull()
         if (album != null) {
-            val tracks = withContext(Dispatchers.IO) {
-                musicRepository.fetchAlbumOrPlaylistDetail(album.id, album.title).tracks
+            val tracks = try {
+                withContext(Dispatchers.IO) {
+                    musicRepository.fetchAlbumOrPlaylistDetail(album.id, album.title).tracks
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Album detail voice fetch failed: ${e.message}")
+                emptyList()
             }
             if (tracks.isNotEmpty()) {
                 autoplayController.clearArtistContext()
@@ -241,12 +298,19 @@ class AutoSearchAndVoiceHandler(
             it.title.equals(plQuery, ignoreCase = true) || it.title.contains(plQuery, ignoreCase = true)
         }
         if (matchedOwn != null) {
-            val tracks = withContext(Dispatchers.IO) {
-                if (matchedOwn.id.startsWith("local_pl_")) {
-                    musicRepository.observePlaylistDetail(matchedOwn.id).first().second
-                } else {
-                    musicRepository.fetchAlbumOrPlaylistDetail(matchedOwn.id, matchedOwn.title).tracks
+            val tracks = try {
+                withContext(Dispatchers.IO) {
+                    if (matchedOwn.id.startsWith("local_pl_")) {
+                        musicRepository.observePlaylistDetail(matchedOwn.id).first().second
+                    } else {
+                        musicRepository.fetchAlbumOrPlaylistDetail(matchedOwn.id, matchedOwn.title).tracks
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Own playlist voice fetch failed: ${e.message}")
+                emptyList()
             }
             if (tracks.isNotEmpty()) {
                 autoplayController.clearArtistContext()
@@ -259,13 +323,27 @@ class AutoSearchAndVoiceHandler(
             }
         }
 
-        val full = withContext(Dispatchers.IO) {
-            musicRepository.searchAllCategories(plQuery, "playlists")
+        val full = try {
+            withContext(Dispatchers.IO) {
+                musicRepository.searchAllCategories(plQuery, "playlists")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Remote playlist voice search failed: ${e.message}")
+            null
         }
-        val remotePl = full.playlists.firstOrNull()
+        val remotePl = full?.playlists?.firstOrNull()
         if (remotePl != null) {
-            val tracks = withContext(Dispatchers.IO) {
-                musicRepository.fetchAlbumOrPlaylistDetail(remotePl.id, remotePl.title).tracks
+            val tracks = try {
+                withContext(Dispatchers.IO) {
+                    musicRepository.fetchAlbumOrPlaylistDetail(remotePl.id, remotePl.title).tracks
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Remote playlist detail voice fetch failed: ${e.message}")
+                emptyList()
             }
             if (tracks.isNotEmpty()) {
                 autoplayController.clearArtistContext()
@@ -291,25 +369,51 @@ class AutoSearchAndVoiceHandler(
         val query = combinedTitleArtist.ifBlank { request.primaryQuery }.trim()
         if (query.isBlank()) return resolveEmptyVoiceQuery(player)
 
-        val directSongs = withContext(Dispatchers.IO) {
-            musicRepository.searchSongs(query)
+        val directSongs = try {
+            withContext(Dispatchers.IO) {
+                musicRepository.searchSongs(query)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct song voice search failed: ${e.message}")
+            emptyList()
         }
         if (directSongs.isNotEmpty()) {
             autoplayController.clearArtistContext()
             queueResolutionManager.ensureValidRepeatModeForContext(player, isPlaylistContext = false)
-            val queue = queueResolutionManager.buildRelatedQueueMediaItems(directSongs.first())
+            val queue = try {
+                queueResolutionManager.buildRelatedQueueMediaItems(directSongs.first())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                itemFactory.toMediaItemsFast(tracks = directSongs, limit = 30, isPlaylistContext = false)
+            }
             return MediaSession.MediaItemsWithStartPosition(queue, 0, 0L)
         }
 
-        val full = withContext(Dispatchers.IO) {
-            musicRepository.searchAllCategories(query, "all")
+        val full = try {
+            withContext(Dispatchers.IO) {
+                musicRepository.searchAllCategories(query, "all")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "General voice search failed: ${e.message}")
+            null
         }
-        if (full.artists.isNotEmpty()) {
+        if (full != null && full.artists.isNotEmpty()) {
             val art = full.artists.first()
-            val artistTracks = withContext(Dispatchers.IO) {
-                musicRepository.fetchArtistDiscography(art.id, art.name).ifEmpty {
-                    musicRepository.fetchArtistDetail(art.id, art.name).popularTracks
+            val artistTracks = try {
+                withContext(Dispatchers.IO) {
+                    musicRepository.fetchArtistDiscography(art.id, art.name).ifEmpty {
+                        musicRepository.fetchArtistDetail(art.id, art.name).popularTracks
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
             }
             if (artistTracks.isNotEmpty()) {
                 autoplayController.setArtistContext(art.name, art.id)
@@ -323,18 +427,89 @@ class AutoSearchAndVoiceHandler(
                 return MediaSession.MediaItemsWithStartPosition(queue, 0, 0L)
             }
         }
-        if (full.songs.isNotEmpty()) {
+        if (full != null && full.songs.isNotEmpty()) {
             autoplayController.clearArtistContext()
             queueResolutionManager.ensureValidRepeatModeForContext(player, isPlaylistContext = false)
-            val queue = queueResolutionManager.buildRelatedQueueMediaItems(full.songs.first())
+            val queue = try {
+                queueResolutionManager.buildRelatedQueueMediaItems(full.songs.first())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                itemFactory.toMediaItemsFast(tracks = full.songs, limit = 30, isPlaylistContext = false)
+            }
             return MediaSession.MediaItemsWithStartPosition(queue, 0, 0L)
         }
 
+        return resolveOfflineOrSavedFallback(query, player)
+    }
+
+    private suspend fun resolveOfflineOrSavedFallback(
+        query: String,
+        player: Player
+    ): MediaSession.MediaItemsWithStartPosition {
+        if (query.isNotBlank()) {
+            val localMatches = findLocalOfflineTracks(query)
+            if (localMatches.isNotEmpty()) {
+                autoplayController.clearArtistContext()
+                queueResolutionManager.ensureValidRepeatModeForContext(player, isPlaylistContext = true)
+                val queue = itemFactory.toMediaItemsFast(
+                    tracks = localMatches,
+                    limit = 50,
+                    isPlaylistContext = true
+                )
+                return MediaSession.MediaItemsWithStartPosition(queue, 0, 0L)
+            }
+        }
         return resolveEmptyVoiceQuery(player)
     }
 
+    private suspend fun findLocalOfflineTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
+        val needle = query.trim()
+        if (needle.isBlank()) return@withContext emptyList()
+        val combined = LinkedHashMap<String, Track>()
+        try {
+            musicRepository.observeDownloadedTracks().first().forEach { combined.putIfAbsent(it.id, it) }
+            musicRepository.observeLikedTracks().first().forEach { combined.putIfAbsent(it.id, it) }
+            musicRepository.observeRecentHistory(50).first().forEach { combined.putIfAbsent(it.id, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+        queueResolutionManager.knownTracks.values.forEach { combined.putIfAbsent(it.id, it) }
+
+        combined.values.filter { track ->
+            track.title.contains(needle, ignoreCase = true) ||
+                track.artistName.contains(needle, ignoreCase = true) ||
+                track.albumTitle?.contains(needle, ignoreCase = true) == true
+        }
+    }
+
     private suspend fun executeGroupedAutoSearch(query: String): List<MediaItem> = withContext(Dispatchers.IO) {
-        val full = musicRepository.searchAllCategories(query, "all")
+        val full = try {
+            musicRepository.searchAllCategories(query, "all")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Grouped Auto search failed, falling back to local tracks: ${e.message}")
+            null
+        }
+
+        if (full == null) {
+            val localMatches = findLocalOfflineTracks(query).take(15)
+            if (localMatches.isEmpty()) {
+                queueResolutionManager.lastSearchTrackIds = emptySet()
+                return@withContext emptyList()
+            }
+            queueResolutionManager.lastSearchTrackIds = localMatches.map { it.id }.toSet()
+            return@withContext itemFactory.toMediaItemsFast(
+                tracks = localMatches,
+                groupTitle = context.getString(R.string.filter_songs),
+                isPlaylistContext = false,
+                isSearchResult = true,
+                playableHint = TrackMediaItemMapper.CONTENT_STYLE_LIST_ITEM_HINT_VALUE
+            )
+        }
+
         val results = mutableListOf<MediaItem>()
 
         if (full.songs.isNotEmpty()) {
@@ -358,7 +533,7 @@ class AutoSearchAndVoiceHandler(
             val artistsHeader = context.getString(R.string.filter_artists)
             val artistItems = full.artists.take(8).map { artist ->
                 queueResolutionManager.artistNameHints[artist.id] = artist.name
-                val art = autoArtworkCache.getCached(artist.id)
+                val art = autoArtworkCache.getCached(artist.id, circular = true)
                 itemFactory.playableArtistItem(
                     id = "${AndroidAutoBrowseTree.PREFIX_ARTIST}${artist.id}",
                     title = artist.name,

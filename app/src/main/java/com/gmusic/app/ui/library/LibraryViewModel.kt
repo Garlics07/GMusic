@@ -67,6 +67,7 @@ class LibraryViewModel @Inject constructor(
     val selectedPlaylist: StateFlow<Pair<PlaylistSummary?, List<Track>>> = _selectedPlaylist.asStateFlow()
 
     private var observePlaylistJob: Job? = null
+    private var hasInitialSynced: Boolean = false
 
     fun clearHistory() {
         viewModelScope.launch {
@@ -75,6 +76,8 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun syncRemoteLibrary(force: Boolean = false) {
+        if (!force && hasInitialSynced) return
+        hasInitialSynced = true
         viewModelScope.launch {
             _isSyncing.value = true
             try {

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -248,7 +249,10 @@ fun SearchScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                         }
-                        items(state.exploreCharts, key = { "exp_trend_${it.id}" }) { track ->
+                        itemsIndexed(
+                            items = state.exploreCharts,
+                            key = { index, track -> "exp_trend_${track.id}_$index" }
+                        ) { _, track ->
                             TrackRowWithMenu(
                                 track = track,
                                 onPlay = { onPlayTrack(track, state.exploreCharts) },
@@ -271,7 +275,10 @@ fun SearchScreen(
                 ) {
                     // Suggerimenti live durante la digitazione
                     if (state.suggestions.isNotEmpty()) {
-                        items(state.suggestions.take(4), key = { "sug_$it" }) { suggestion ->
+                        itemsIndexed(
+                            items = state.suggestions.take(4),
+                            key = { index, suggestion -> "sug_${suggestion}_$index" }
+                        ) { _, suggestion ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -320,7 +327,10 @@ fun SearchScreen(
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
-                        items(state.songResults, key = { "song_${it.id}" }) { track ->
+                        itemsIndexed(
+                            items = state.songResults,
+                            key = { index, track -> "song_${track.id}_$index" }
+                        ) { _, track ->
                             TrackRowWithMenu(
                                 track = track,
                                 onPlay = { onPlaySearchTrack(track) },
@@ -343,7 +353,10 @@ fun SearchScreen(
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                         }
-                        items(state.artistResults, key = { "artist_${it.id}" }) { artist ->
+                        itemsIndexed(
+                            items = state.artistResults,
+                            key = { index, artist -> "artist_${artist.id}_$index" }
+                        ) { _, artist ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -388,7 +401,10 @@ fun SearchScreen(
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                         }
-                        items(state.albumResults, key = { "album_${it.id}" }) { album ->
+                        itemsIndexed(
+                            items = state.albumResults,
+                            key = { index, album -> "album_${album.id}_$index" }
+                        ) { _, album ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -435,7 +451,10 @@ fun SearchScreen(
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                         }
-                        items(state.playlistResults, key = { "pl_${it.id}" }) { pl ->
+                        itemsIndexed(
+                            items = state.playlistResults,
+                            key = { index, pl -> "pl_${pl.id}_$index" }
+                        ) { _, pl ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

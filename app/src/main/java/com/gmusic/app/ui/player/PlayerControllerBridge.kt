@@ -3,7 +3,6 @@ package com.gmusic.app.ui.player
 import android.content.ComponentName
 import android.content.Context
 import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -30,11 +29,11 @@ internal data class ControllerSnapshot(
  */
 internal class PlayerControllerBridge(
     private val context: Context,
-    private val onControllerSnapshot: (ControllerSnapshot) -> Unit,
-    private val onNeedRestoredQueueFallback: (MediaController) -> Boolean
+    private val onControllerSnapshot: (ControllerSnapshot) -> Unit
 ) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var playerListener: Player.Listener? = null
     private var pendingPlayRequest: PendingPlayRequest? = null
 
     fun connect() {
@@ -74,21 +73,28 @@ internal class PlayerControllerBridge(
     }
 
     private fun attachControllerListener(controller: MediaController) {
-        controller.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                syncFromController(controller)
+                if (events.containsAny(
+                        Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                        Player.EVENT_REPEAT_MODE_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_MEDIA_METADATA_CHANGED
+                    )
+                ) {
+                    syncFromController(controller)
+                }
             }
-
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                syncFromController(controller)
-            }
-        })
+        }
+        playerListener = listener
+        controller.addListener(listener)
     }
 
     private fun syncFromController(controller: MediaController) {
-        if (controller.mediaItemCount == 0 && onNeedRestoredQueueFallback(controller)) {
-            return
-        }
         val currentItem = controller.currentMediaItem
         val track = currentItem?.let { TrackMediaItemMapper.fromMediaItem(it) }
         val isPlaylist = TrackMediaItemMapper.isPlaylistContext(currentItem)
@@ -114,23 +120,7 @@ internal class PlayerControllerBridge(
         )
     }
 
-    fun prepareRestoredQueueIfEmpty(
-        queue: List<Track>,
-        index: Int,
-        positionMs: Long,
-        isPlaylistContext: Boolean
-    ): Boolean {
-        val controller = mediaController ?: return false
-        if (controller.mediaItemCount != 0 || queue.isEmpty()) return false
-        val safeIdx = index.coerceIn(0, queue.lastIndex)
-        val mediaItems = queue.map {
-            TrackMediaItemMapper.toMediaItem(it, isPlaylistContext = isPlaylistContext)
-        }
-        controller.setMediaItems(mediaItems, safeIdx, positionMs.coerceAtLeast(0L))
-        controller.playWhenReady = false
-        controller.prepare()
-        return true
-    }
+    fun hasMediaItems(): Boolean = (mediaController?.mediaItemCount ?: 0) > 0
 
     fun playTrackFromSearch(track: Track) {
         val controller = mediaController
@@ -288,6 +278,11 @@ internal class PlayerControllerBridge(
     }
 
     fun release() {
+        playerListener?.let { listener ->
+            mediaController?.removeListener(listener)
+        }
+        playerListener = null
+        pendingPlayRequest = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null

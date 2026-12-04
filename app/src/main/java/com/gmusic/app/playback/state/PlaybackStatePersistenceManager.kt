@@ -13,17 +13,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * Handles debounced queue/position persistence to [SettingsDataStore] and non-blocking
- * queue restoration on service creation.
+ * Handles debounced queue/position persistence to [SettingsDataStore]'s dedicated
+ * playback-state store and non-blocking queue restoration on service creation.
  */
 class PlaybackStatePersistenceManager(
     private val serviceScope: CoroutineScope,
@@ -59,6 +60,24 @@ class PlaybackStatePersistenceManager(
     }
 
     /**
+     * Synchronously flushes the latest playback state with a bounded timeout before
+     * service destruction cancels coroutine scopes.
+     */
+    fun persistBlockingOnDestroy(player: Player) {
+        debounceJob?.cancel()
+        val snapshot = captureSnapshot(player) ?: return
+        try {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(DESTROY_PERSIST_TIMEOUT_MS) {
+                    writeSnapshot(snapshot)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Salvataggio stato in onDestroy interrotto: ${e.message}")
+        }
+    }
+
+    /**
      * Restores the previously saved queue without blocking on network artwork downloads or
      * eagerly calling [Player.prepare], and without overwriting an active playback request.
      */
@@ -69,13 +88,13 @@ class PlaybackStatePersistenceManager(
         if (player.mediaItemCount > 0 || player.playWhenReady) return
 
         val saved = withContext(Dispatchers.IO) {
-            settingsDataStore.settingsFlow.first()
+            settingsDataStore.loadPlaybackState()
         }
-        if (saved.lastQueueJson.isBlank()) return
+        if (saved.queueJson.isBlank()) return
 
         val restoredTracks = withContext(Dispatchers.Default) {
             try {
-                json.decodeFromString<List<Track>>(saved.lastQueueJson)
+                json.decodeFromString<List<Track>>(saved.queueJson)
             } catch (e: Exception) {
                 Log.w(TAG, "Impossibile decodificare la coda salvata: ${e.message}")
                 emptyList()
@@ -87,7 +106,7 @@ class PlaybackStatePersistenceManager(
         if (player.mediaItemCount > 0 || player.playWhenReady) return
 
         restoredTracks.forEach { queueResolutionManager.knownTracks[it.id] = it }
-        val isPlaylistCtx = saved.lastIsPlaylistContext
+        val isPlaylistCtx = saved.isPlaylistContext
         val mediaItems = restoredTracks.map { track ->
             TrackMediaItemMapper.toMediaItem(
                 track = track,
@@ -95,8 +114,8 @@ class PlaybackStatePersistenceManager(
                 isPlaylistContext = isPlaylistCtx
             )
         }
-        val safeIndex = saved.lastQueueIndex.coerceIn(0, mediaItems.lastIndex)
-        val safePos = saved.lastPositionMs.coerceAtLeast(0L)
+        val safeIndex = saved.queueIndex.coerceIn(0, mediaItems.lastIndex)
+        val safePos = saved.positionMs.coerceAtLeast(0L)
 
         player.setMediaItems(mediaItems, safeIndex, safePos)
         player.playWhenReady = false
@@ -155,5 +174,6 @@ class PlaybackStatePersistenceManager(
     companion object {
         private const val TAG = "GMusicAudio"
         private const val PERSIST_DEBOUNCE_MS = 500L
+        private const val DESTROY_PERSIST_TIMEOUT_MS = 1_500L
     }
 }

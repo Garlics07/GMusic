@@ -6,9 +6,14 @@ import android.os.Build
 import android.view.Surface as AndroidSurface
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,7 +55,6 @@ fun GMusicRoot(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val playerState by playerViewModel.uiState.collectAsStateWithLifecycle()
-    val localPlaylists by playerViewModel.localPlaylists.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -83,6 +87,7 @@ fun GMusicRoot(
         else -> 32.dp
     }
     var showSettingsModal by remember { mutableStateOf(false) }
+    val onOpenSettings = remember { { showSettingsModal = true } }
 
     val onSelectTab: (TopLevelDestination) -> Unit = remember(navController) {
         { destination -> navigateToTopLevelTab(navController, destination) }
@@ -100,16 +105,87 @@ fun GMusicRoot(
         }
     }
 
+    val isFullPlayerOpen = playerState.isFullScreenPlayerOpen && playerState.currentTrack != null
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
         SharedTransitionLayout {
-            AnimatedContent(
-                targetState = playerState.isFullScreenPlayerOpen && playerState.currentTrack != null,
-                label = "playerContainerTransform"
-            ) { isFullPlayer ->
-                if (isFullPlayer) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                // Keep GMusicNavHost permanently alive in composition so scroll positions and screen states
+                // are never disposed or refetched when opening/closing the full-screen player.
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = { SnackbarHost(snackbarHostState) }
+                ) { _ ->
+                    GMusicNavHost(
+                        navController = navController,
+                        playerViewModel = playerViewModel,
+                        isLandscape = isLandscape,
+                        contentStartPadding = contentStartPadding,
+                        contentEndPadding = contentEndPadding,
+                        onOpenSettings = onOpenSettings
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !isFullPlayerOpen,
+                    enter = fadeIn(animationSpec = tween(220)),
+                    exit = fadeOut(animationSpec = tween(180)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        GMusicNavigationChrome(
+                            playerState = playerState,
+                            progressStateFlow = playerViewModel.progressState,
+                            currentRoute = currentRoute,
+                            dockAlignment = dockAlignment,
+                            isLandscape = isLandscape,
+                            contentStartPadding = contentStartPadding,
+                            contentEndPadding = contentEndPadding,
+                            onSelectDestination = onSelectTab,
+                            onTogglePlayPause = playerViewModel::togglePlayPause,
+                            onToggleLike = playerViewModel::toggleCurrentTrackLike,
+                            onSkipNext = playerViewModel::skipNext,
+                            onSkipPrevious = playerViewModel::skipPrevious,
+                            onDismissStop = playerViewModel::stopAndDismiss,
+                            onOpenFullPlayer = playerViewModel::openFullScreenPlayer,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedVisibility
+                        )
+                    }
+                }
+
+                if (showSettingsModal) {
+                    SettingsModalBottomSheet(
+                        onDismiss = { showSettingsModal = false },
+                        onOpenWebLogin = {
+                            showSettingsModal = false
+                            navController.navigate("web_login")
+                        }
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = isFullPlayerOpen,
+                    enter = slideInVertically(
+                        animationSpec = tween(280),
+                        initialOffsetY = { it / 6 }
+                    ) + fadeIn(animationSpec = tween(220)),
+                    exit = slideOutVertically(
+                        animationSpec = tween(240),
+                        targetOffsetY = { it / 6 }
+                    ) + fadeOut(animationSpec = tween(180)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    val localPlaylists by playerViewModel.localPlaylists.collectAsStateWithLifecycle()
                     BackHandler {
                         playerViewModel.closeFullScreenPlayer()
                     }
@@ -137,59 +213,8 @@ fun GMusicRoot(
                         onCreatePlaylistAndAddCurrent = playerViewModel::createPlaylistAndAddCurrent,
                         onDownloadCurrentTrack = playerViewModel::downloadCurrentTrack,
                         sharedTransitionScope = this@SharedTransitionLayout,
-                        animatedVisibilityScope = this@AnimatedContent
+                        animatedVisibilityScope = this@AnimatedVisibility
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
-                    ) {
-                        Scaffold(
-                            modifier = Modifier.fillMaxSize(),
-                            containerColor = Color.Transparent,
-                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                            snackbarHost = { SnackbarHost(snackbarHostState) }
-                        ) { _ ->
-                            GMusicNavHost(
-                                navController = navController,
-                                playerViewModel = playerViewModel,
-                                isLandscape = isLandscape,
-                                contentStartPadding = contentStartPadding,
-                                contentEndPadding = contentEndPadding,
-                                onOpenSettings = { showSettingsModal = true }
-                            )
-                        }
-
-                        GMusicNavigationChrome(
-                            playerState = playerState,
-                            progressStateFlow = playerViewModel.progressState,
-                            currentRoute = currentRoute,
-                            dockAlignment = dockAlignment,
-                            isLandscape = isLandscape,
-                            contentStartPadding = contentStartPadding,
-                            contentEndPadding = contentEndPadding,
-                            onSelectDestination = onSelectTab,
-                            onTogglePlayPause = playerViewModel::togglePlayPause,
-                            onToggleLike = playerViewModel::toggleCurrentTrackLike,
-                            onSkipNext = playerViewModel::skipNext,
-                            onSkipPrevious = playerViewModel::skipPrevious,
-                            onDismissStop = playerViewModel::stopAndDismiss,
-                            onOpenFullPlayer = playerViewModel::openFullScreenPlayer,
-                            sharedTransitionScope = this@SharedTransitionLayout,
-                            animatedVisibilityScope = this@AnimatedContent
-                        )
-
-                        if (showSettingsModal) {
-                            SettingsModalBottomSheet(
-                                onDismiss = { showSettingsModal = false },
-                                onOpenWebLogin = {
-                                    showSettingsModal = false
-                                    navController.navigate("web_login")
-                                }
-                            )
-                        }
-                    }
                 }
             }
         }

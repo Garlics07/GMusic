@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -18,6 +19,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 
 /**
  * Coda di sincronizzazione best-effort tramite WorkManager per sincronizzare
@@ -56,17 +58,34 @@ class YtMusicSyncWorker(
                 }
                 else -> true
             }
-            if (ok) Result.success() else Result.retry()
+            if (ok) {
+                Result.success()
+            } else if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                Log.w(TAG, "Sync YT Music abbandonato dopo $runAttemptCount tentativi")
+                Result.failure()
+            } else {
+                Result.retry()
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PermanentAuthException) {
-            Log.w("GMusicAudio", "Sync YT Music fallito definitivamente (HTTP ${e.statusCode}): ${e.message}")
+            Log.w(TAG, "Sync YT Music fallito definitivamente (HTTP ${e.statusCode}): ${e.message}")
             Result.failure()
         } catch (e: Exception) {
-            Log.w("GMusicAudio", "Sync YT Music rimandato in coda retry: ${e.message}")
-            Result.retry()
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                Log.w(TAG, "Sync YT Music fallito dopo $runAttemptCount tentativi: ${e.message}")
+                Result.failure()
+            } else {
+                Log.w(TAG, "Sync YT Music rimandato in coda retry (attempt $runAttemptCount): ${e.message}")
+                Result.retry()
+            }
         }
     }
 
     companion object {
+        private const val TAG = "GMusicAudio"
+        private const val MAX_RETRY_ATTEMPTS = 5
+
         const val KEY_ACTION = "sync_action"
         const val KEY_VIDEO_ID = "video_id"
         const val KEY_LIKED = "liked"
@@ -82,16 +101,12 @@ class YtMusicSyncScheduler @Inject constructor(
 ) {
     fun enqueueLikeSync(videoId: String, liked: Boolean) {
         if (!authCredentialStore.hasValidCookie()) return
-        enqueue(
-            Data.Builder()
-                .putString(YtMusicSyncWorker.KEY_ACTION, YtMusicSyncWorker.ACTION_LIKE)
-                .putString(YtMusicSyncWorker.KEY_VIDEO_ID, videoId)
-                .putBoolean(YtMusicSyncWorker.KEY_LIKED, liked)
-                .build()
-        )
-    }
+        val data = Data.Builder()
+            .putString(YtMusicSyncWorker.KEY_ACTION, YtMusicSyncWorker.ACTION_LIKE)
+            .putString(YtMusicSyncWorker.KEY_VIDEO_ID, videoId)
+            .putBoolean(YtMusicSyncWorker.KEY_LIKED, liked)
+            .build()
 
-    private fun enqueue(data: Data) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
@@ -99,6 +114,10 @@ class YtMusicSyncScheduler @Inject constructor(
             .setConstraints(constraints)
             .setInputData(data)
             .build()
-        WorkManager.getInstance(context).enqueue(req)
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "yt_like_sync_$videoId",
+            ExistingWorkPolicy.REPLACE,
+            req
+        )
     }
 }

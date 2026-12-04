@@ -2,6 +2,7 @@ package com.gmusic.app.ui.player
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
@@ -19,8 +20,11 @@ import okhttp3.Request
 class ArtworkPaletteExtractor @Inject constructor(
     private val okHttpClient: OkHttpClient
 ) {
+    private val colorCache = LruCache<String, Color>(CACHE_MAX_ENTRIES)
+
     suspend fun extractAccessibleColor(imageUrl: String): Color? = withContext(Dispatchers.IO) {
         if (imageUrl.isBlank()) return@withContext null
+        colorCache.get(imageUrl)?.let { return@withContext it }
         try {
             val request = Request.Builder().url(imageUrl).build()
             okHttpClient.newCall(request).execute().use { response ->
@@ -52,7 +56,9 @@ class ArtworkPaletteExtractor @Inject constructor(
                     // Keep lightness within [0.52, 0.72] for WCAG AA contrast on dark surfaces and primary buttons
                     hsl[1] = hsl[1].coerceAtLeast(0.45f)
                     hsl[2] = hsl[2].coerceIn(0.52f, 0.72f)
-                    Color(ColorUtils.HSLToColor(hsl))
+                    val color = Color(ColorUtils.HSLToColor(hsl))
+                    colorCache.put(imageUrl, color)
+                    color
                 } finally {
                     bitmap.recycle()
                 }
@@ -63,6 +69,7 @@ class ArtworkPaletteExtractor @Inject constructor(
     }
 
     private companion object {
+        const val CACHE_MAX_ENTRIES = 64
         const val TARGET_PALETTE_DIM_PX = 128
         const val FALLBACK_GREEN_ARGB = 0xFF1DB954.toInt()
     }

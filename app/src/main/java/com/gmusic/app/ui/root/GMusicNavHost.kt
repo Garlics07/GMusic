@@ -124,14 +124,6 @@ fun GMusicNavHost(
                 onOpenArtists = { navigateFromLibrary("library_artists") },
                 onOpenAlbums = { navigateFromLibrary("library_albums") },
                 onOpenDownloadedSongs = { navigateFromLibrary("downloaded_songs") },
-                onOpenPlaylist = { playlistId ->
-                    navigateFromLibrary("playlist/${Uri.encode(playlistId)}")
-                },
-                onOpenAlbum = navigateToAlbum,
-                onPlayTrack = { track, queue ->
-                    playerViewModel.playTrack(track, queue, isPlaylistContext = true)
-                },
-                onOpenArtist = navigateToArtist,
                 onOpenHistory = { navigateFromLibrary("history") },
                 modifier = subScreenModifier
             )

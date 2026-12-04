@@ -159,6 +159,16 @@
     <string name="settings_storage_used">Espacio utilizado</string>
     <string name="settings_cache_used_format">%1$d MB utilizados</string>
     <string name="settings_cache_desc">Incluye los archivos de audio almacenados en la caché LRU temporal de reproducción.</string>
+    <string name="settings_playback_cache_title">Caché de reproducción (Historial 24h + Cola)</string>
+    <string name="settings_playback_cache_desc">Conserva automáticamente las canciones reproducidas en las últimas 24 horas y la cola activa. Vaciarla no elimina las descargas sin conexión.</string>
+    <string name="settings_storage_mb_format">%1$s MB utilizados</string>
+    <string name="settings_ram_buffer_info">Búfer RAM activo: %1$d canciones (%2$s MB)</string>
+    <string name="settings_clear_playback_cache">Vaciar caché de reproducción</string>
+    <string name="settings_queue_precache_title">Precarga de cola (Coche / Sin conexión)</string>
+    <string name="settings_queue_precache_desc">Número de próximas canciones pre-almacenadas por completo para transiciones instantáneas y resistencia en túneles.</string>
+    <string name="settings_queue_precache_option">%1$d canciones</string>
+    <string name="settings_downloads_storage_title">Descargas sin conexión</string>
+    <string name="settings_downloads_storage_desc">Almacenadas por separado de la caché de streaming y protegidas de la limpieza automática.</string>
     <string name="settings_version_format">Versión %1$s (Material Design 3)</string>
     <string name="settings_app_subtitle">Cliente de Streaming Solo Audio • Backend de YouTube Music</string>
     <string name="settings_changelog_title">Historial de actualizaciones de desarrollo</string>
@@ -168,7 +178,9 @@
     <string name="settings_sync_playback_yt">Sincronizar reproducciones con historial de YouTube</string>
     <string name="settings_sync_playback_yt_desc">Si está desactivado (recomendado), las canciones reproducidas en GMusic no aparecerán en el historial de reproducciones de tu cuenta Google/YouTube.</string>
     <string name="settings_privacy_search_info">Todas las búsquedas, sugerencias y exploración del catálogo en GMusic son 100% anónimas y nunca se guardan en el historial de búsqueda de Google/YouTube.</string>
-    <string name="settings_changelog_v310_title">v3.1.0 (Actual) - Optimizaciones, Mixes Reales &amp; Android Auto</string>
+    <string name="settings_changelog_v312_title">v3.1.2 (Actual) - Estabilidad en Coche, Caché 24h &amp; Precarga de Cola</string>
+    <string name="settings_changelog_v312_desc">• Cero cortes en coche y Android Auto: canal de streaming dedicado con renovación automática al cambiar de red/IP, recuperación en túneles y ecualizador DSP bajo demanda\n• Caché inteligente de 24h: las canciones escuchadas en las últimas 24 horas y la cola activa permanecen protegidas; descargas sin conexión completamente aisladas\n• Precarga híbrida RAM + Disco: búfer RAM ampliado, caché de cola en RAM limitada y precarga configurable de 3 / 5 / 8 canciones en Ajustes → Caché\n• Optimizaciones de memoria, batería y UI: posición de desplazamiento preservada al abrir el reproductor, animaciones detenidas en pausa/segundo plano, carátulas optimizadas y mejoras en Android Auto</string>
+    <string name="settings_changelog_v310_title">v3.1.0 - Optimizaciones, Mixes Reales &amp; Android Auto</string>
     <string name="settings_changelog_v310_desc">• Mixes reales y colas relacionadas: al reproducir mixes y canciones desde Inicio o Búsqueda se generan colas reales de YouTube Music\n• Cuadrícula Inicio en Android Auto y reanudación automática: nueva vista en cuadrícula, comandos de voz mejorados y reanudación automática de la reproducción\n• Optimizaciones y limpieza: dependencias optimizadas, APK más ligero, eliminación de código y recursos sin uso y mayor fluidez</string>
     <string name="settings_changelog_v305_title">v3.0.5 - Cola Relacionada en Búsqueda &amp; Aleatorio/Repetir en Android Auto</string>
     <string name="settings_changelog_v305_desc">• Cola relacionada al buscar: al reproducir una canción desde la búsqueda (Móvil, Android Auto y voz) la cola se crea con temas relacionados en lugar de los resultados de búsqueda\n• Controles en Android Auto: añadidos los botones Aleatorio y Repetir (Lista / Canción) en reproducción, sincronizados con el móvil\n• Repetición inteligente (Móvil y Android Auto): Repetir lista solo aparece en listas/colecciones; fuera de una lista solo se muestra Repetir canción</string>

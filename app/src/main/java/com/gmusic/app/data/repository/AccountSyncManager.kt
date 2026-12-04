@@ -4,9 +4,12 @@ import android.util.Log
 import com.gmusic.app.data.auth.AuthCredentialStore
 import com.gmusic.app.data.innertube.InnerTubeClient
 import com.gmusic.app.data.local.GMusicDao
+import com.gmusic.app.data.network.NetworkChangeMonitor
 import com.gmusic.app.domain.model.PlaylistSummary
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,14 +20,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 @Singleton
 class AccountSyncManager @Inject constructor(
     private val dao: GMusicDao,
     private val innerTubeClient: InnerTubeClient,
-    private val authCredentialStore: AuthCredentialStore
+    private val authCredentialStore: AuthCredentialStore,
+    private val networkChangeMonitor: NetworkChangeMonitor
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -41,14 +44,16 @@ class AccountSyncManager @Inject constructor(
 
     @Volatile
     private var lastRemoteSyncTimestamp: Long = 0L
-    private val syncRemoteMutex = Mutex()
+
+    @Volatile
+    private var lastMaintenanceTimestamp: Long = 0L
+
+    private val syncLock = Any()
+    private var inFlightSync: CompletableDeferred<Unit>? = null
 
     init {
         syncScope.launch {
-            try {
-                dao.pruneExpiredStreamCache()
-            } catch (_: Exception) {
-            }
+            runPeriodicDbMaintenance()
             repairPlaceholderTracksInDb()
         }
         syncScope.launch {
@@ -74,19 +79,40 @@ class AccountSyncManager @Inject constructor(
         }
     }
 
-    private suspend fun repairPlaceholderTracksInDb() = withContext(Dispatchers.IO) {
+    private suspend fun runPeriodicDbMaintenance() {
+        val now = System.currentTimeMillis()
+        if ((now - lastMaintenanceTimestamp) < MAINTENANCE_INTERVAL_MS) return
         try {
-            val placeholders = dao.getTracksWithPlaceholderMetadata()
+            dao.pruneExpiredStreamCache(now)
+            dao.pruneOldPlayHistory(keepCount = MAX_PLAY_HISTORY_ROWS)
+            dao.pruneExpiredNegativeLyrics(now - NEGATIVE_LYRICS_TTL_MS)
+            lastMaintenanceTimestamp = now
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun repairPlaceholderTracksInDb() = withContext(Dispatchers.IO) {
+        if (!networkChangeMonitor.isCurrentlyOnline()) return@withContext
+        try {
+            val placeholders = dao.getTracksWithPlaceholderMetadata().take(MAX_PLACEHOLDER_REPAIRS)
             for (entity in placeholders) {
-                val repaired = innerTubeClient.fetchTrackMetadata(entity.id)
-                    ?: innerTubeClient.searchSongs(entity.id).firstOrNull { it.id == entity.id }
-                if (repaired != null && repaired.title != "Brano sconosciuto") {
+                if (!networkChangeMonitor.isCurrentlyOnline()) break
+                val repaired = try {
+                    innerTubeClient.fetchTrackMetadata(entity.id)
+                        ?: innerTubeClient.searchSongs(entity.id).firstOrNull { it.id == entity.id }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (repaired != null && repaired.title != "Brano sconosciuto" && repaired.title.isNotBlank()) {
                     dao.upsertTrackPreservingFlags(repaired)
-                } else if (entity.title == "Brano sconosciuto") {
-                    dao.deleteHistoryByTrackId(entity.id)
-                    dao.deleteOrphanTrackById(entity.id)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
     }
@@ -94,6 +120,7 @@ class AccountSyncManager @Inject constructor(
     /**
      * Sincronizza Cronologia, Canzoni Preferite, Playlist, Album Preferiti, Artisti Preferiti e Avatar
      * dell'account YouTube Music in una singola transazione Room atomica.
+     * Le chiamate concorrenti attendono la sincronizzazione già in corso.
      */
     suspend fun syncRemoteLibraryIfLoggedIn(force: Boolean = false) = withContext(Dispatchers.IO) {
         if (!authCredentialStore.hasValidCookie()) {
@@ -102,15 +129,35 @@ class AccountSyncManager @Inject constructor(
             _accountName.value = null
             return@withContext
         }
-        val now = System.currentTimeMillis()
-        if (!force && (now - lastRemoteSyncTimestamp < 60_000L)) {
+
+        val existingInFlight: CompletableDeferred<Unit>?
+        val ownedDeferred: CompletableDeferred<Unit>?
+        synchronized(syncLock) {
+            val current = inFlightSync
+            if (current != null && !current.isCompleted) {
+                existingInFlight = current
+                ownedDeferred = null
+            } else {
+                val now = System.currentTimeMillis()
+                if (!force && (now - lastRemoteSyncTimestamp < SYNC_MIN_INTERVAL_MS)) {
+                    existingInFlight = null
+                    ownedDeferred = null
+                } else {
+                    val created = CompletableDeferred<Unit>()
+                    inFlightSync = created
+                    existingInFlight = null
+                    ownedDeferred = created
+                }
+            }
+        }
+
+        if (existingInFlight != null) {
+            existingInFlight.await()
             return@withContext
         }
-        if (!syncRemoteMutex.tryLock()) {
-            return@withContext
-        }
+        val deferred = ownedDeferred ?: return@withContext
+
         try {
-            lastRemoteSyncTimestamp = now
             coroutineScope {
                 val accountInfoDeferred = async { innerTubeClient.fetchAccountInfo() }
                 val likesDeferred = async { innerTubeClient.fetchAccountLikedTracks() }
@@ -126,36 +173,67 @@ class AccountSyncManager @Inject constructor(
 
                 val remoteLikes = likesDeferred.await()
                 val accountPlaylists = playlistsDeferred.await()
-                _remotePlaylists.value = accountPlaylists
+                if (accountPlaylists != null) {
+                    _remotePlaylists.value = accountPlaylists
+                }
 
                 val remoteHistory = historyDeferred.await()
                 val remoteAlbums = albumsDeferred.await()
                 val remoteArtists = artistsDeferred.await()
 
-                val baseTime = System.currentTimeMillis()
-                dao.syncRemoteLibraryData(
-                    remoteLikes = remoteLikes,
-                    remoteHistory = remoteHistory,
-                    remoteAlbums = remoteAlbums,
-                    remoteArtists = remoteArtists,
-                    baseTime = baseTime
-                )
+                val anySucceeded = remoteLikes != null ||
+                    accountPlaylists != null ||
+                    remoteHistory != null ||
+                    remoteAlbums != null ||
+                    remoteArtists != null
 
-                Log.i(
-                    TAG,
-                    "Sincronizzazione YouTube Music completata: ${remoteLikes.size} preferiti, " +
-                        "${accountPlaylists.size} playlist, ${remoteHistory.size} cronologia, " +
-                        "${remoteAlbums.size} album, ${remoteArtists.size} artisti"
-                )
+                if (anySucceeded) {
+                    val baseTime = System.currentTimeMillis()
+                    dao.syncRemoteLibraryData(
+                        remoteLikes = remoteLikes,
+                        remoteHistory = remoteHistory,
+                        remoteAlbums = remoteAlbums,
+                        remoteArtists = remoteArtists,
+                        baseTime = baseTime
+                    )
+                    lastRemoteSyncTimestamp = baseTime
+                    runPeriodicDbMaintenance()
+
+                    Log.i(
+                        TAG,
+                        "Sincronizzazione YouTube Music completata: " +
+                            "${remoteLikes?.size ?: "err"} preferiti, " +
+                            "${accountPlaylists?.size ?: "err"} playlist, " +
+                            "${remoteHistory?.size ?: "err"} cronologia, " +
+                            "${remoteAlbums?.size ?: "err"} album, " +
+                            "${remoteArtists?.size ?: "err"} artisti"
+                    )
+                } else {
+                    Log.w(TAG, "Sincronizzazione YouTube Music fallita su tutti gli endpoint: DB locale preservato")
+                }
             }
+            deferred.complete(Unit)
+        } catch (e: CancellationException) {
+            deferred.cancel(e)
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Errore sincronizzazione libreria YouTube Music: ${e.message}")
+            deferred.complete(Unit)
         } finally {
-            syncRemoteMutex.unlock()
+            synchronized(syncLock) {
+                if (inFlightSync === deferred) {
+                    inFlightSync = null
+                }
+            }
         }
     }
 
     companion object {
         private const val TAG = "GMusicAudio"
+        private const val SYNC_MIN_INTERVAL_MS = 60_000L
+        private const val MAINTENANCE_INTERVAL_MS = 6L * 60L * 60L * 1000L
+        private const val NEGATIVE_LYRICS_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val MAX_PLAY_HISTORY_ROWS = 500
+        private const val MAX_PLACEHOLDER_REPAIRS = 5
     }
 }

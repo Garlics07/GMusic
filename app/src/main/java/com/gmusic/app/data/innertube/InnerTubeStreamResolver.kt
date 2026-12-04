@@ -1,17 +1,20 @@
 package com.gmusic.app.data.innertube
 
+import android.util.Log
+import com.gmusic.app.data.network.awaitResponse
 import com.gmusic.app.data.stream.StreamUserAgentProvider
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Request
@@ -31,33 +34,17 @@ class InnerTubeStreamResolver @Inject constructor(
     private val httpClient: InnerTubeHttpClient
 ) {
     /**
-     * Risolve lo stream audio tramite InnerTube (ANDROID_VR / IOS / WEB_REMIX / ANDROID_TESTSUITE).
-     * Da loggato prova prima ANDROID_VR e IOS (URL diretti senza signatureCipher), poi WEB_REMIX_AUTH
-     * con Origin allineato a https://music.youtube.com.
+     * Risolve lo stream audio tramite InnerTube (ANDROID_VR / IOS) restituendo URL diretti
+     * senza signatureCipher, rispettando la preferenza `highAudioQuality`.
      */
     suspend fun resolveAudioStream(
         videoId: String,
-        requireAuthenticated: Boolean = false
+        highAudioQuality: Boolean = true
     ): ResolvedAudioFormat? = withContext(Dispatchers.IO) {
-        val isLoggedIn = httpClient.authCredentialStore.hasValidCookie()
-        if (requireAuthenticated && !isLoggedIn) {
-            return@withContext null
-        }
-
-        val clientsToTry = if (isLoggedIn) {
-            listOf(
-                ClientProfile.ANDROID_VR,
-                ClientProfile.IOS,
-                ClientProfile.WEB_REMIX_AUTH,
-                ClientProfile.ANDROID_TESTSUITE
-            )
-        } else {
-            listOf(
-                ClientProfile.ANDROID_VR,
-                ClientProfile.IOS,
-                ClientProfile.ANDROID_TESTSUITE
-            )
-        }
+        val clientsToTry = listOf(
+            ClientProfile.ANDROID_VR,
+            ClientProfile.IOS
+        )
 
         for (profile in clientsToTry) {
             try {
@@ -79,103 +66,129 @@ class InnerTubeStreamResolver @Inject constructor(
                             if (profile.osVersion != null) put("osVersion", profile.osVersion)
                             if (profile.deviceMake != null) put("deviceMake", profile.deviceMake)
                             if (profile.deviceModel != null) put("deviceModel", profile.deviceModel)
-                            httpClient.authCredentialStore.getVisitorData()?.let { put("visitorData", it) }
                         }
                     }
                 }
 
-                val isAuthRequest = profile.sendAuth && isLoggedIn
-                val origin = if (isAuthRequest) InnerTubeHttpClient.ORIGIN_YTM else InnerTubeHttpClient.ORIGIN_YT
-                val endpointUrl = if (isAuthRequest) {
-                    "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
-                } else {
-                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-                }
-
-                val requestBuilder = Request.Builder()
-                    .url(endpointUrl)
+                val request = Request.Builder()
+                    .url(PLAYER_ENDPOINT_URL)
                     .header("User-Agent", profile.userAgent)
                     .header("X-YouTube-Client-Name", profile.clientIdHeader)
                     .header("X-YouTube-Client-Version", profile.clientVersion)
-                    .header("Origin", origin)
+                    .header("Origin", InnerTubeHttpClient.ORIGIN_YT)
                     .post(payload.toString().toRequestBody(InnerTubeHttpClient.JSON_MEDIA_TYPE))
+                    .build()
 
-                if (isAuthRequest) {
-                    requestBuilder.header("Referer", "${InnerTubeHttpClient.ORIGIN_YTM}/")
-                    requestBuilder.header("X-Goog-AuthUser", "0")
-                    httpClient.authCredentialStore.getRawCookies()?.let { requestBuilder.header("Cookie", it) }
-                    httpClient.authCredentialStore.buildSapisidHashHeader(InnerTubeHttpClient.ORIGIN_YTM)?.let {
-                        requestBuilder.header("Authorization", it)
-                    }
-                }
-
-                httpClient.okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                httpClient.okHttpClient.newCall(request).awaitResponse().use { response ->
                     if (!response.isSuccessful) return@use
                     val bodyStr = response.body?.string() ?: return@use
-                    val root = httpClient.json.parseToJsonElement(bodyStr).jsonObject
-                    val adaptiveFormats = root["streamingData"]
-                        ?.jsonObject
-                        ?.get("adaptiveFormats")
-                        ?.jsonArray
+                    val root = httpClient.json.parseToJsonElement(bodyStr) as? JsonObject ?: return@use
+
+                    val playabilityStatus = root["playabilityStatus"] as? JsonObject
+                    val status = (playabilityStatus?.get("status") as? JsonPrimitive)?.contentOrNull
+                    if (status != null && status != "OK") {
+                        val reason = (playabilityStatus["reason"] as? JsonPrimitive)?.contentOrNull
+                        Log.w(TAG, "InnerTube-${profile.clientName} playability=$status per $videoId: $reason")
+                        if (status == "ERROR" || status == "VIDEO_UNAVAILABLE") {
+                            return@withContext null
+                        }
+                        return@use
+                    }
+
+                    val adaptiveFormats = (root["streamingData"] as? JsonObject)
+                        ?.get("adaptiveFormats") as? JsonArray
                         ?: return@use
 
                     val audioCandidate = selectBestAudioFormat(
                         formats = adaptiveFormats,
-                        sourceName = "InnerTube-${profile.clientName}"
+                        sourceName = "InnerTube-${profile.clientName}",
+                        highAudioQuality = highAudioQuality
                     )
                     if (audioCandidate != null) {
                         return@withContext audioCandidate
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "InnerTube-${profile.clientName} errore per $videoId: ${e.message}")
             }
         }
         null
     }
 
+    private data class AudioCandidate(
+        val format: ResolvedAudioFormat,
+        val isPreferredTrack: Boolean,
+        val isAutoDubbed: Boolean,
+        val isDrc: Boolean
+    )
+
     private fun selectBestAudioFormat(
         formats: JsonArray,
-        sourceName: String
+        sourceName: String,
+        highAudioQuality: Boolean
     ): ResolvedAudioFormat? {
-        val candidates = mutableListOf<ResolvedAudioFormat>()
+        val candidates = mutableListOf<AudioCandidate>()
         val defaultExpiry = System.currentTimeMillis() + FIVE_HOURS_MILLIS
 
         for (element in formats) {
-            val obj = element.jsonObject
-            val mimeType = obj["mimeType"]?.jsonPrimitive?.contentOrNull ?: continue
+            val obj = element as? JsonObject ?: continue
+            val mimeType = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull ?: continue
             if (!mimeType.startsWith("audio/", ignoreCase = true)) continue
 
-            val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: continue
-            val itag = obj["itag"]?.jsonPrimitive?.intOrNull ?: -1
-            if (itag !in InnerTubeTrackParsers.ALLOWED_AUDIO_ITAGS && !mimeType.startsWith("audio/")) continue
+            val url = (obj["url"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val itag = (obj["itag"] as? JsonPrimitive)?.intOrNull ?: -1
+            val bitrate = (obj["bitrate"] as? JsonPrimitive)?.intOrNull ?: 0
 
-            val bitrate = obj["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
-            val expireSec = Regex("[?&]expire=(\\d+)").find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            val audioTrack = obj["audioTrack"] as? JsonObject
+            val isAutoDubbed = (audioTrack?.get("isAutoDubbed") as? JsonPrimitive)?.booleanOrNull == true
+            val audioIsDefault = (audioTrack?.get("audioIsDefault") as? JsonPrimitive)?.booleanOrNull
+            val isDrc = (obj["isDrc"] as? JsonPrimitive)?.booleanOrNull == true
+            val isPreferredTrack = (audioTrack == null || audioIsDefault == true) && !isAutoDubbed && !isDrc
+
+            val expireSec = EXPIRE_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
             val expiresAtMillis = if (expireSec != null) {
-                (expireSec * 1000L) - 60_000L
+                (expireSec * 1000L) - EXPIRY_SAFETY_MARGIN_MS
             } else {
                 defaultExpiry
             }
 
             candidates.add(
-                ResolvedAudioFormat(
-                    url = url,
-                    itag = itag,
-                    mimeType = mimeType,
-                    bitrate = bitrate,
-                    expiresAtMillis = expiresAtMillis,
-                    source = sourceName
+                AudioCandidate(
+                    format = ResolvedAudioFormat(
+                        url = url,
+                        itag = itag,
+                        mimeType = mimeType,
+                        bitrate = bitrate,
+                        expiresAtMillis = expiresAtMillis,
+                        source = sourceName
+                    ),
+                    isPreferredTrack = isPreferredTrack,
+                    isAutoDubbed = isAutoDubbed,
+                    isDrc = isDrc
                 )
             )
         }
 
         if (candidates.isEmpty()) return null
 
-        return candidates.sortedWith(
-            compareByDescending<ResolvedAudioFormat> {
-                InnerTubeTrackParsers.formatPriority(it.itag, it.mimeType)
-            }.thenByDescending { it.bitrate }
-        ).firstOrNull()
+        val pool = candidates.filter { it.isPreferredTrack }
+            .ifEmpty { candidates.filter { !it.isAutoDubbed && !it.isDrc } }
+            .ifEmpty { candidates.filter { !it.isAutoDubbed } }
+            .ifEmpty { candidates }
+
+        val comparator = if (highAudioQuality) {
+            compareByDescending<AudioCandidate> {
+                InnerTubeTrackParsers.formatPriority(it.format.itag, it.format.mimeType, highQuality = true)
+            }.thenByDescending { it.format.bitrate }
+        } else {
+            compareByDescending<AudioCandidate> {
+                InnerTubeTrackParsers.formatPriority(it.format.itag, it.format.mimeType, highQuality = false)
+            }.thenBy { it.format.bitrate }
+        }
+
+        return pool.sortedWith(comparator).firstOrNull()?.format
     }
 
     private enum class ClientProfile(
@@ -187,8 +200,7 @@ class InnerTubeStreamResolver @Inject constructor(
         val osName: String? = null,
         val osVersion: String? = null,
         val deviceMake: String? = null,
-        val deviceModel: String? = null,
-        val sendAuth: Boolean
+        val deviceModel: String? = null
     ) {
         ANDROID_VR(
             clientName = "ANDROID_VR",
@@ -199,8 +211,7 @@ class InnerTubeStreamResolver @Inject constructor(
             osName = "Android",
             osVersion = "12L",
             deviceMake = "Oculus",
-            deviceModel = "Quest 3",
-            sendAuth = false
+            deviceModel = "Quest 3"
         ),
         IOS(
             clientName = "IOS",
@@ -211,30 +222,15 @@ class InnerTubeStreamResolver @Inject constructor(
             osName = "iPhone",
             osVersion = "18.2.1.22C161",
             deviceMake = "Apple",
-            deviceModel = "iPhone16,2",
-            sendAuth = false
-        ),
-        ANDROID_TESTSUITE(
-            clientName = "ANDROID_TESTSUITE",
-            clientVersion = "1.9",
-            clientIdHeader = "30",
-            userAgent = StreamUserAgentProvider.USER_AGENT_ANDROID_TESTSUITE,
-            androidSdkVersion = 34,
-            osName = "Android",
-            osVersion = "14",
-            sendAuth = false
-        ),
-        WEB_REMIX_AUTH(
-            clientName = InnerTubeHttpClient.WEB_REMIX_CLIENT_NAME,
-            clientVersion = InnerTubeHttpClient.WEB_REMIX_CLIENT_VERSION,
-            clientIdHeader = InnerTubeHttpClient.WEB_REMIX_CLIENT_ID,
-            userAgent = StreamUserAgentProvider.USER_AGENT_WEB_FIREFOX,
-            androidSdkVersion = null,
-            sendAuth = true
+            deviceModel = "iPhone16,2"
         )
     }
 
     companion object {
+        private const val TAG = "GMusicAudio"
+        private const val PLAYER_ENDPOINT_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         private const val FIVE_HOURS_MILLIS = 5L * 60L * 60L * 1000L
+        private const val EXPIRY_SAFETY_MARGIN_MS = 10L * 60L * 1000L
+        private val EXPIRE_REGEX = Regex("[?&]expire=(\\d+)")
     }
 }

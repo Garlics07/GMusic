@@ -18,6 +18,7 @@ import com.gmusic.app.domain.model.AlbumSummary
 import com.gmusic.app.domain.model.ArtistSummary
 import com.gmusic.app.domain.model.PlaylistSummary
 import com.gmusic.app.domain.model.Track
+import com.gmusic.app.playback.cache.GMusicRetentionCacheEvictor
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -40,7 +41,8 @@ class LibraryRepository @Inject constructor(
     private val authCredentialStore: AuthCredentialStore,
     private val syncScheduler: YtMusicSyncScheduler,
     private val settingsDataStore: SettingsDataStore,
-    private val accountSyncManager: AccountSyncManager
+    private val accountSyncManager: AccountSyncManager,
+    private val retentionEvictor: GMusicRetentionCacheEvictor
 ) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -186,8 +188,14 @@ class LibraryRepository @Inject constructor(
             }
         }
 
+    suspend fun getLocalHistoryTrackIdsSince(sinceTimestamp: Long): List<String> =
+        withContext(Dispatchers.IO) {
+            dao.getLocalHistoryTrackIdsSince(sinceTimestamp)
+        }
+
     suspend fun clearPlayHistory() = withContext(Dispatchers.IO) {
         dao.clearPlayHistory()
+        retentionEvictor.clearHistory24hKeys()
     }
 
     suspend fun createPlaylist(title: String): String = withContext(Dispatchers.IO) {
@@ -195,13 +203,13 @@ class LibraryRepository @Inject constructor(
         if (authCredentialStore.hasValidCookie()) {
             val remoteId = innerTubeClient.createRemotePlaylist(clean)
             val refreshed = innerTubeClient.fetchAccountPlaylists()
-            if (refreshed.isNotEmpty()) {
+            if (!refreshed.isNullOrEmpty()) {
                 accountSyncManager.updateRemotePlaylists(refreshed)
             }
             if (!remoteId.isNullOrBlank()) {
                 return@withContext if (remoteId.startsWith("VL")) remoteId else "VL$remoteId"
             }
-            return@withContext refreshed.firstOrNull()?.id ?: ""
+            return@withContext refreshed?.firstOrNull()?.id ?: ""
         } else {
             val id = "local_pl_${UUID.randomUUID()}"
             dao.insertPlaylist(PlaylistEntity(id = id, title = clean))
@@ -216,7 +224,7 @@ class LibraryRepository @Inject constructor(
             dao.renamePlaylist(playlistId, clean)
         } else if (authCredentialStore.hasValidCookie()) {
             innerTubeClient.renameRemotePlaylist(playlistId, clean)
-            accountSyncManager.updateRemotePlaylists(innerTubeClient.fetchAccountPlaylists())
+            innerTubeClient.fetchAccountPlaylists()?.let { accountSyncManager.updateRemotePlaylists(it) }
         }
     }
 
@@ -225,7 +233,7 @@ class LibraryRepository @Inject constructor(
             dao.deletePlaylistComplete(playlistId)
         } else if (authCredentialStore.hasValidCookie()) {
             innerTubeClient.deleteRemotePlaylist(playlistId)
-            accountSyncManager.updateRemotePlaylists(innerTubeClient.fetchAccountPlaylists())
+            innerTubeClient.fetchAccountPlaylists()?.let { accountSyncManager.updateRemotePlaylists(it) }
         }
     }
 

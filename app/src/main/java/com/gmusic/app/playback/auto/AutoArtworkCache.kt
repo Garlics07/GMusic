@@ -7,8 +7,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.Build
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -22,8 +25,25 @@ class AutoArtworkCache(
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
     }
 
+    private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+
+    // Shares OkHttpClient's connection pool & dispatcher while bounding per-artwork call latency
+    private val artworkClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(ARTWORK_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(ARTWORK_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(ARTWORK_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+
     fun getCached(cacheKey: String, circular: Boolean = false): ByteArray? =
         cache.get(fullKey(cacheKey, circular))
+
+    fun evictAll() {
+        cache.evictAll()
+    }
+
+    fun trimToHalf() {
+        cache.trimToSize(MAX_CACHE_BYTES / 2)
+    }
 
     fun fetchOrGetCachedArtwork(
         cacheKey: String,
@@ -33,15 +53,34 @@ class AutoArtworkCache(
         val key = fullKey(cacheKey, circular)
         cache.get(key)?.let { return it }
 
-        val url = rawUrl.ifBlank { "https://i.ytimg.com/vi/$cacheKey/hqdefault.jpg" }
-        return try {
+        val acquired = try {
+            downloadSemaphore.tryAcquire(SEMAPHORE_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
+        if (!acquired) return null
+
+        try {
+            // Re-check after acquiring permit in case another worker populated this key
+            cache.get(key)?.let { return it }
+
+            val rawOrFallback = rawUrl.ifBlank { "https://i.ytimg.com/vi/$cacheKey/hqdefault.jpg" }
+            val url = downsizeArtworkUrl(rawOrFallback)
             val request = Request.Builder().url(url).build()
-            okHttpClient.newCall(request).execute().use { response ->
+            artworkClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val rawBytes = response.body?.bytes() ?: return null
-                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
-                val scaled = Bitmap.createScaledBitmap(decoded, TARGET_ARTWORK_PX, TARGET_ARTWORK_PX, true)
-                if (scaled !== decoded) decoded.recycle()
+                if (rawBytes.isEmpty()) return null
+
+                val decoded = decodeDownsampledBitmap(rawBytes, circular) ?: return null
+                val scaled = if (decoded.width != TARGET_ARTWORK_PX || decoded.height != TARGET_ARTWORK_PX) {
+                    Bitmap.createScaledBitmap(decoded, TARGET_ARTWORK_PX, TARGET_ARTWORK_PX, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
 
                 val finalBitmap = if (circular) {
                     cropCircularBitmap(scaled).also { scaled.recycle() }
@@ -50,7 +89,16 @@ class AutoArtworkCache(
                 }
 
                 val out = ByteArrayOutputStream()
-                val format = if (circular) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                val format = if (circular) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Bitmap.CompressFormat.WEBP
+                    }
+                } else {
+                    Bitmap.CompressFormat.JPEG
+                }
                 finalBitmap.compress(format, JPEG_QUALITY, out)
                 finalBitmap.recycle()
 
@@ -58,10 +106,12 @@ class AutoArtworkCache(
                 if (compressed.isNotEmpty()) {
                     cache.put(key, compressed)
                 }
-                compressed
+                return compressed
             }
         } catch (_: Exception) {
-            null
+            return null
+        } finally {
+            downloadSemaphore.release()
         }
     }
 
@@ -69,22 +119,48 @@ class AutoArtworkCache(
         val cacheKey = "mood_tile_$title"
         cache.get(cacheKey)?.let { return it }
 
-        val bmp = Bitmap.createBitmap(MOOD_TILE_PX, MOOD_TILE_PX, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(MOOD_TILE_PX, MOOD_TILE_PX, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         canvas.drawColor(colorHex.toInt())
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 28f
+            textSize = 26f
             isFakeBoldText = true
         }
-        canvas.drawText(title.take(14), 16f, 110f, textPaint)
+        canvas.drawText(title.take(14), 14f, MOOD_TILE_PX * 0.56f, textPaint)
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
         bmp.recycle()
 
         val bytes = out.toByteArray()
         cache.put(cacheKey, bytes)
         return bytes
+    }
+
+    private fun decodeDownsampledBitmap(rawBytes: ByteArray, circular: Boolean): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        val halfWidth = bounds.outWidth / 2
+        val halfHeight = bounds.outHeight / 2
+        while ((halfWidth / sampleSize) >= TARGET_ARTWORK_PX &&
+            (halfHeight / sampleSize) >= TARGET_ARTWORK_PX
+        ) {
+            sampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = if (circular) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+    }
+
+    private fun downsizeArtworkUrl(url: String): String {
+        if (!GOOGLE_ARTWORK_SIZE_REGEX.containsMatchIn(url)) return url
+        return GOOGLE_ARTWORK_SIZE_REGEX.replace(url, AUTO_ARTWORK_SIZE_SUFFIX)
     }
 
     private fun cropCircularBitmap(source: Bitmap): Bitmap {
@@ -104,8 +180,15 @@ class AutoArtworkCache(
 
     companion object {
         private const val MAX_CACHE_BYTES = 8 * 1024 * 1024
-        private const val TARGET_ARTWORK_PX = 220
-        private const val MOOD_TILE_PX = 200
-        private const val JPEG_QUALITY = 82
+        private const val TARGET_ARTWORK_PX = 180
+        private const val MOOD_TILE_PX = 180
+        private const val JPEG_QUALITY = 75
+        private const val MAX_CONCURRENT_DOWNLOADS = 4
+        private const val SEMAPHORE_WAIT_TIMEOUT_MS = 1_500L
+        private const val ARTWORK_CONNECT_TIMEOUT_MS = 1_500L
+        private const val ARTWORK_READ_TIMEOUT_MS = 1_500L
+        private const val ARTWORK_CALL_TIMEOUT_MS = 2_000L
+        private const val AUTO_ARTWORK_SIZE_SUFFIX = "=w300-h300-l90-rj"
+        private val GOOGLE_ARTWORK_SIZE_REGEX = Regex("=(?:w\\d+-h\\d+|s\\d+)[^&?]*")
     }
 }

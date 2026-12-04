@@ -7,15 +7,16 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.gmusic.app.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-import com.gmusic.app.R
-
 private val Context.dataStore by preferencesDataStore(name = "gmusic_settings")
+private val Context.playbackStateDataStore by preferencesDataStore(name = "gmusic_playback_state")
 
 data class EqualizerPreset(
     val id: String,
@@ -43,11 +44,22 @@ data class EqualizerPreset(
     }
 }
 
+data class SavedPlaybackState(
+    val queueJson: String = "",
+    val queueIndex: Int = 0,
+    val positionMs: Long = 0L,
+    val isPlaylistContext: Boolean = false
+) {
+    val lastQueueJson: String get() = queueJson
+    val lastQueueIndex: Int get() = queueIndex
+    val lastPositionMs: Long get() = positionMs
+    val lastIsPlaylistContext: Boolean get() = isPlaylistContext
+}
+
 data class UserSettings(
-    val appLanguage: String = "",
-    val adaptivePlayerColor: Boolean = false,
     val crossfadeSeconds: Int = 0,
     val highAudioQuality: Boolean = true,
+    val queuePreCacheCount: Int = 5,
     val eqEnabled: Boolean = false,
     val eqPresetId: String = "normale",
     val eqBandsDb: List<Int> = listOf(0, 0, 0, 0, 0),
@@ -86,10 +98,9 @@ class SettingsDataStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private object Keys {
-        val APP_LANGUAGE = stringPreferencesKey("app_language")
-        val ADAPTIVE_COLOR = booleanPreferencesKey("adaptive_player_color")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_seconds")
         val HIGH_AUDIO_QUALITY = booleanPreferencesKey("high_audio_quality")
+        val QUEUE_PRECACHE_COUNT = intPreferencesKey("queue_precache_count")
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
         val EQ_BANDS_CSV = stringPreferencesKey("eq_bands_csv")
@@ -98,6 +109,15 @@ class SettingsDataStore @Inject constructor(
         val PIPED_INSTANCES = stringPreferencesKey("piped_instances_csv")
         val INVIDIOUS_INSTANCES = stringPreferencesKey("invidious_instances_csv")
         val SYNC_PLAYBACK_TO_YT = booleanPreferencesKey("sync_playback_to_yt")
+
+        // Chiavi legacy lette una sola volta per migrazione da gmusic_settings -> gmusic_playback_state
+        val LEGACY_LAST_QUEUE_JSON = stringPreferencesKey("last_queue_json")
+        val LEGACY_LAST_QUEUE_INDEX = intPreferencesKey("last_queue_index")
+        val LEGACY_LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+        val LEGACY_LAST_IS_PLAYLIST_CONTEXT = booleanPreferencesKey("last_is_playlist_context")
+    }
+
+    private object PlaybackKeys {
         val LAST_QUEUE_JSON = stringPreferencesKey("last_queue_json")
         val LAST_QUEUE_INDEX = intPreferencesKey("last_queue_index")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
@@ -112,10 +132,9 @@ class SettingsDataStore @Inject constructor(
             ?: listOf(0, 0, 0, 0, 0)
 
         UserSettings(
-            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "",
-            adaptivePlayerColor = prefs[Keys.ADAPTIVE_COLOR] ?: false,
             crossfadeSeconds = prefs[Keys.CROSSFADE_SEC] ?: 0,
             highAudioQuality = prefs[Keys.HIGH_AUDIO_QUALITY] ?: true,
+            queuePreCacheCount = sanitizePreCacheCount(prefs[Keys.QUEUE_PRECACHE_COUNT] ?: 5),
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
             eqPresetId = prefs[Keys.EQ_PRESET_ID] ?: "normale",
             eqBandsDb = bands,
@@ -125,11 +144,7 @@ class SettingsDataStore @Inject constructor(
                 ?: UserSettings.DEFAULT_PIPED_INSTANCES.joinToString(","),
             invidiousInstancesCsv = prefs[Keys.INVIDIOUS_INSTANCES]
                 ?: UserSettings.DEFAULT_INVIDIOUS_INSTANCES.joinToString(","),
-            syncPlaybackToYouTube = prefs[Keys.SYNC_PLAYBACK_TO_YT] ?: false,
-            lastQueueJson = prefs[Keys.LAST_QUEUE_JSON] ?: "",
-            lastQueueIndex = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
-            lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
-            lastIsPlaylistContext = prefs[Keys.LAST_IS_PLAYLIST_CONTEXT] ?: false
+            syncPlaybackToYouTube = prefs[Keys.SYNC_PLAYBACK_TO_YT] ?: false
         )
     }
 
@@ -139,6 +154,10 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setHighAudioQuality(high: Boolean) {
         context.dataStore.edit { it[Keys.HIGH_AUDIO_QUALITY] = high }
+    }
+
+    suspend fun setQueuePreCacheCount(count: Int) {
+        context.dataStore.edit { it[Keys.QUEUE_PRECACHE_COUNT] = sanitizePreCacheCount(count) }
     }
 
     suspend fun setEqEnabled(enabled: Boolean) {
@@ -189,11 +208,61 @@ class SettingsDataStore @Inject constructor(
         positionMs: Long,
         isPlaylistContext: Boolean = false
     ) {
-        context.dataStore.edit {
-            it[Keys.LAST_QUEUE_JSON] = queueJson
-            it[Keys.LAST_QUEUE_INDEX] = queueIndex.coerceAtLeast(0)
-            it[Keys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0L)
-            it[Keys.LAST_IS_PLAYLIST_CONTEXT] = isPlaylistContext
+        context.playbackStateDataStore.edit {
+            it[PlaybackKeys.LAST_QUEUE_JSON] = queueJson
+            it[PlaybackKeys.LAST_QUEUE_INDEX] = queueIndex.coerceAtLeast(0)
+            it[PlaybackKeys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0L)
+            it[PlaybackKeys.LAST_IS_PLAYLIST_CONTEXT] = isPlaylistContext
+        }
+    }
+
+    suspend fun loadPlaybackState(): SavedPlaybackState {
+        val playbackPrefs = context.playbackStateDataStore.data.first()
+        val storedJson = playbackPrefs[PlaybackKeys.LAST_QUEUE_JSON]
+        if (storedJson != null) {
+            return SavedPlaybackState(
+                queueJson = storedJson,
+                queueIndex = (playbackPrefs[PlaybackKeys.LAST_QUEUE_INDEX] ?: 0).coerceAtLeast(0),
+                positionMs = (playbackPrefs[PlaybackKeys.LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L),
+                isPlaylistContext = playbackPrefs[PlaybackKeys.LAST_IS_PLAYLIST_CONTEXT] ?: false
+            )
+        }
+
+        // Fallback una tantum dallo store legacy per preservare la coda degli utenti esistenti
+        val legacyPrefs = context.dataStore.data.first()
+        val legacyJson = legacyPrefs[Keys.LEGACY_LAST_QUEUE_JSON] ?: ""
+        val legacyState = SavedPlaybackState(
+            queueJson = legacyJson,
+            queueIndex = (legacyPrefs[Keys.LEGACY_LAST_QUEUE_INDEX] ?: 0).coerceAtLeast(0),
+            positionMs = (legacyPrefs[Keys.LEGACY_LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L),
+            isPlaylistContext = legacyPrefs[Keys.LEGACY_LAST_IS_PLAYLIST_CONTEXT] ?: false
+        )
+        if (legacyJson.isNotBlank()) {
+            savePlaybackState(
+                queueJson = legacyState.queueJson,
+                queueIndex = legacyState.queueIndex,
+                positionMs = legacyState.positionMs,
+                isPlaylistContext = legacyState.isPlaylistContext
+            )
+        }
+        return legacyState
+    }
+
+    suspend fun clearPlaybackState() {
+        savePlaybackState(
+            queueJson = "",
+            queueIndex = 0,
+            positionMs = 0L,
+            isPlaylistContext = false
+        )
+    }
+
+    private fun sanitizePreCacheCount(count: Int): Int = when (count) {
+        3, 5, 8 -> count
+        else -> when {
+            count <= 3 -> 3
+            count >= 8 -> 8
+            else -> 5
         }
     }
 }

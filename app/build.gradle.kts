@@ -15,8 +15,8 @@ android {
         applicationId = "com.gmusic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "3.1.1"
+        versionCode = 43
+        versionName = "3.1.2"
     }
 
     signingConfigs {
@@ -77,7 +77,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
 
     // Compose BOM & Material 3
@@ -121,7 +120,6 @@ dependencies {
 
     // Glance Widget
     implementation(libs.androidx.glance.appwidget)
-    implementation(libs.androidx.glance.material3)
 
     // Network, NewPipeExtractor & Serialization
     implementation(libs.okhttp)

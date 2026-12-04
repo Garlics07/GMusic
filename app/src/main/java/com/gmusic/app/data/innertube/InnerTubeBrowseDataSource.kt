@@ -7,16 +7,15 @@ import com.gmusic.app.domain.model.HomeShelfItem
 import com.gmusic.app.domain.model.Track
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -57,15 +56,16 @@ class InnerTubeBrowseDataSource @Inject constructor(
             put("videoId", videoId)
         }
         httpClient.executeWebRemixPost("player", playerPayload)?.let { root ->
-            val details = root["videoDetails"]?.jsonObject ?: return@let
-            val title = details["title"]?.jsonPrimitive?.contentOrNull ?: return@let
-            val author = (details["author"]?.jsonPrimitive?.contentOrNull ?: "Artista")
+            val details = root["videoDetails"] as? JsonObject ?: return@let
+            val title = (details["title"] as? JsonPrimitive)?.contentOrNull ?: return@let
+            val author = ((details["author"] as? JsonPrimitive)?.contentOrNull ?: "Artista")
                 .removeSuffix(" - Topic")
                 .trim()
-            val channelId = details["channelId"]?.jsonPrimitive?.contentOrNull
-            val duration = details["lengthSeconds"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-            val thumb = details["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
-                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+            val channelId = (details["channelId"] as? JsonPrimitive)?.contentOrNull
+            val duration = (details["lengthSeconds"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+            val thumb = (((details["thumbnail"] as? JsonObject)?.get("thumbnails") as? JsonArray)
+                ?.lastOrNull() as? JsonObject)?.get("url")
+                .let { (it as? JsonPrimitive)?.contentOrNull }
                 ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             return@withContext Track(
                 id = videoId,
@@ -114,7 +114,7 @@ class InnerTubeBrowseDataSource @Inject constructor(
             browseAlbumOrPlaylist(id, browseId, fallbackTitle, isAlbum)
         }
 
-    private fun browseAlbumOrPlaylist(
+    private suspend fun browseAlbumOrPlaylist(
         originalId: String,
         browseId: String,
         fallbackTitle: String,
@@ -165,7 +165,7 @@ class InnerTubeBrowseDataSource @Inject constructor(
         )
     }
 
-    private fun fetchMixViaNext(
+    private suspend fun fetchMixViaNext(
         originalId: String,
         playlistId: String,
         fallbackTitle: String
@@ -347,10 +347,6 @@ class InnerTubeBrowseDataSource @Inject constructor(
         }
     }
 
-    suspend fun fetchHomeTracks(): List<Track> = fetchHomeFeed().tracks
-
-    suspend fun fetchYouTubeMusicMixes(): List<HomeShelfItem> = fetchHomeFeed().mixes
-
     /**
      * Recupera esclusivamente le nuove uscite album da `FEmusic_explore` senza eseguire chiamate alle classifiche.
      */
@@ -365,50 +361,6 @@ class InnerTubeBrowseDataSource @Inject constructor(
         newAlbums.distinctBy { it.id }
     }
 
-    suspend fun fetchItalyExploreData(): Pair<List<Track>, List<AlbumSummary>> = withContext(Dispatchers.IO) {
-        val chartsTracks = mutableListOf<Track>()
-        val newAlbums = mutableListOf<AlbumSummary>()
-
-        try {
-            val officialCharts = fetchAlbumOrPlaylistBrowse("PL4fGSI46T5U59Zc18v5o_5u8mB4v_7t9l", "Top 100 Italia")
-            if (officialCharts != null && officialCharts.tracks.isNotEmpty()) {
-                chartsTracks.addAll(officialCharts.tracks)
-            }
-        } catch (_: Exception) {}
-
-        if (chartsTracks.isEmpty()) {
-            try {
-                val officialHits = fetchAlbumOrPlaylistBrowse("RDCLAK5uy_kfd5De34w92NG56O3MaCdBmQg76Yg6yA4", "Top Hits Italia")
-                if (officialHits != null && officialHits.tracks.isNotEmpty()) {
-                    chartsTracks.addAll(officialHits.tracks)
-                }
-            } catch (_: Exception) {}
-        }
-
-        if (chartsTracks.isEmpty()) {
-            val chartsPayload = httpClient.buildWebRemixPayload {
-                put("browseId", "FEmusic_charts")
-                putJsonObject("formData") {
-                    put("selectedValues", JsonArray(listOf(JsonPrimitive("IT"))))
-                }
-            }
-            httpClient.executeWebRemixPost("browse", chartsPayload, requireAuth = false)?.let { root ->
-                InnerTubeTrackParsers.collectMusicResponsiveListItems(root, chartsTracks, onlyAudioSongs = true)
-                InnerTubeTrackParsers.collectTwoRowItemTracks(root, chartsTracks)
-            }
-        }
-
-        val explorePayload = httpClient.buildWebRemixPayload {
-            put("browseId", "FEmusic_explore")
-        }
-        httpClient.executeWebRemixPost("browse", explorePayload, requireAuth = false)?.let { root ->
-            InnerTubeTrackParsers.collectMusicResponsiveListItems(root, chartsTracks, onlyAudioSongs = true)
-            InnerTubeBrowseParsers.collectTwoRowItemAlbums(root, newAlbums)
-        }
-
-        chartsTracks.distinctBy { it.id } to newAlbums.distinctBy { it.id }
-    }
-
     suspend fun fetchTrendingTracks(): List<Track> = withContext(Dispatchers.IO) {
         val trending = mutableListOf<Track>()
         try {
@@ -416,7 +368,10 @@ class InnerTubeBrowseDataSource @Inject constructor(
             if (officialCharts != null && officialCharts.tracks.isNotEmpty()) {
                 trending.addAll(officialCharts.tracks)
             }
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
 
         if (trending.isEmpty()) {
             try {
@@ -424,7 +379,10 @@ class InnerTubeBrowseDataSource @Inject constructor(
                 if (officialHits != null && officialHits.tracks.isNotEmpty()) {
                     trending.addAll(officialHits.tracks)
                 }
-            } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
 
         if (trending.isEmpty()) {

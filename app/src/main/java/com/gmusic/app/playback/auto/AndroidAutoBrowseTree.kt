@@ -2,6 +2,7 @@ package com.gmusic.app.playback.auto
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -21,12 +22,16 @@ import com.gmusic.app.playback.queue.TrackMediaItemMapper.CONTENT_STYLE_PLAYABLE
 import com.gmusic.app.playback.queue.TrackMediaItemMapper.CONTENT_STYLE_SUPPORTED
 import com.google.common.collect.ImmutableList
 import java.util.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Manages the Android Auto browse hierarchy: root, recent root, Home (100% Grid),
@@ -39,6 +44,8 @@ class AndroidAutoBrowseTree(
     private val autoArtworkCache: AutoArtworkCache,
     private val itemFactory: AutoMediaItemFactory
 ) {
+    private val sessionShuffleSeed: Long = System.currentTimeMillis()
+
     fun getLibraryRoot(params: LibraryParams?): LibraryResult<MediaItem> {
         val rootExtras = Bundle().apply {
             putBoolean(CONTENT_STYLE_SUPPORTED, true)
@@ -82,97 +89,102 @@ class AndroidAutoBrowseTree(
         player: Player
     ): LibraryResult<ImmutableList<MediaItem>> {
         val safePageSize = pageSize.coerceIn(1, MAX_PAGE_SIZE)
-        val allItems: List<MediaItem> = when {
-            parentId == NODE_ROOT -> buildRootTabs()
+        val isUnpaged = pageSize <= 0 || pageSize == Int.MAX_VALUE
+        val effectivePage = if (isUnpaged) 0 else page.coerceAtLeast(0)
+        val effectivePageSize = if (isUnpaged) MAX_PAGE_SIZE else safePageSize
+        val fromIndex = effectivePage * effectivePageSize
 
-            parentId == NODE_RECENT -> buildRecentRootItems(player)
+        val pagedItems: List<MediaItem> = try {
+            when {
+                parentId == NODE_ROOT -> slicePage(buildRootTabs(), fromIndex, effectivePageSize)
 
-            parentId == NODE_TAB_HOME -> buildAndroidAutoHomeTabItems()
+                parentId == NODE_RECENT -> slicePage(buildRecentRootItems(player), fromIndex, effectivePageSize)
 
-            parentId == NODE_TAB_LIBRARY -> buildLibraryRootItems()
+                parentId == NODE_TAB_HOME -> buildAndroidAutoHomeTabItems(fromIndex, effectivePageSize)
 
-            parentId == NODE_TAB_SEARCH -> buildAndroidAutoSearchTabItems()
+                parentId == NODE_TAB_LIBRARY -> slicePage(buildLibraryRootItems(), fromIndex, effectivePageSize)
 
-            parentId == NODE_LIB_LIKED -> {
-                val liked = withContext(Dispatchers.IO) {
-                    musicRepository.observeLikedTracks().first().take(MAX_PAGE_SIZE)
-                }
-                buildContainerChildrenWithShuffle(NODE_LIB_LIKED, liked)
-            }
+                parentId == NODE_TAB_SEARCH -> buildAndroidAutoSearchTabItems(fromIndex, effectivePageSize)
 
-            parentId == NODE_LIB_DOWNLOADS -> {
-                val downloaded = withContext(Dispatchers.IO) {
-                    musicRepository.observeDownloadedTracks().first().take(MAX_PAGE_SIZE)
-                }
-                buildContainerChildrenWithShuffle(NODE_LIB_DOWNLOADS, downloaded)
-            }
-
-            parentId == NODE_LIB_PLAYLISTS -> buildPlaylistsChildren()
-
-            parentId == NODE_LIB_ALBUMS -> buildAlbumsChildren()
-
-            parentId == NODE_LIB_ARTISTS -> buildArtistsChildren()
-
-            parentId.startsWith(PREFIX_PLAYLIST) -> {
-                val plId = parentId.removePrefix(PREFIX_PLAYLIST)
-                val tracks = withContext(Dispatchers.IO) {
-                    musicRepository.observePlaylistDetail(plId).first().second
-                }
-                buildContainerChildrenWithShuffle(parentId, tracks)
-            }
-
-            parentId.startsWith(PREFIX_REMOTE_PLAYLIST) -> {
-                val plId = parentId.removePrefix(PREFIX_REMOTE_PLAYLIST)
-                val titleHint = queueResolutionManager.albumTitleHints[plId]
-                    ?: context.getString(R.string.playlist_item_type)
-                val tracks = withContext(Dispatchers.IO) {
-                    musicRepository.fetchAlbumOrPlaylistDetail(plId, titleHint).tracks
-                }
-                buildContainerChildrenWithShuffle(parentId, tracks)
-            }
-
-            parentId.startsWith(PREFIX_ALBUM) -> {
-                val albId = parentId.removePrefix(PREFIX_ALBUM)
-                val titleHint = queueResolutionManager.albumTitleHints[albId]
-                    ?: context.getString(R.string.auto_lib_albums)
-                val tracks = withContext(Dispatchers.IO) {
-                    musicRepository.fetchAlbumOrPlaylistDetail(albId, titleHint).tracks
-                }
-                buildContainerChildrenWithShuffle(parentId, tracks)
-            }
-
-            parentId.startsWith(PREFIX_ARTIST) -> {
-                val artId = parentId.removePrefix(PREFIX_ARTIST)
-                val nameHint = queueResolutionManager.artistNameHints[artId] ?: artId
-                val tracks = withContext(Dispatchers.IO) {
-                    musicRepository.fetchArtistDiscography(artId, nameHint).ifEmpty {
-                        musicRepository.fetchArtistDetail(artId, nameHint).popularTracks
+                parentId == NODE_LIB_LIKED -> {
+                    val liked = withContext(Dispatchers.IO) {
+                        musicRepository.observeLikedTracks().first().take(MAX_CONTAINER_CACHE_TRACKS)
                     }
+                    buildContainerChildrenWithShuffle(NODE_LIB_LIKED, liked, fromIndex, effectivePageSize)
                 }
-                buildContainerChildrenWithShuffle(parentId, tracks)
-            }
 
-            parentId.startsWith(PREFIX_MIX) -> buildMixChildren(parentId)
-
-            parentId.startsWith(PREFIX_MOOD) -> {
-                val query = parentId.removePrefix(PREFIX_MOOD)
-                val tracks = withContext(Dispatchers.IO) {
-                    musicRepository.searchSongs(query)
+                parentId == NODE_LIB_DOWNLOADS -> {
+                    val downloaded = withContext(Dispatchers.IO) {
+                        musicRepository.observeDownloadedTracks().first().take(MAX_CONTAINER_CACHE_TRACKS)
+                    }
+                    buildContainerChildrenWithShuffle(NODE_LIB_DOWNLOADS, downloaded, fromIndex, effectivePageSize)
                 }
-                buildContainerChildrenWithShuffle(parentId, tracks)
-            }
 
-            else -> emptyList()
+                parentId == NODE_LIB_PLAYLISTS -> buildPlaylistsChildren(fromIndex, effectivePageSize)
+
+                parentId == NODE_LIB_ALBUMS -> buildAlbumsChildren(fromIndex, effectivePageSize)
+
+                parentId == NODE_LIB_ARTISTS -> buildArtistsChildren(fromIndex, effectivePageSize)
+
+                parentId.startsWith(PREFIX_PLAYLIST) -> {
+                    val plId = parentId.removePrefix(PREFIX_PLAYLIST)
+                    val tracks = withContext(Dispatchers.IO) {
+                        musicRepository.observePlaylistDetail(plId).first().second
+                    }
+                    buildContainerChildrenWithShuffle(parentId, tracks, fromIndex, effectivePageSize)
+                }
+
+                parentId.startsWith(PREFIX_REMOTE_PLAYLIST) -> {
+                    val plId = parentId.removePrefix(PREFIX_REMOTE_PLAYLIST)
+                    val titleHint = queueResolutionManager.albumTitleHints[plId]
+                        ?: context.getString(R.string.playlist_item_type)
+                    val tracks = withContext(Dispatchers.IO) {
+                        musicRepository.fetchAlbumOrPlaylistDetail(plId, titleHint).tracks
+                    }
+                    buildContainerChildrenWithShuffle(parentId, tracks, fromIndex, effectivePageSize)
+                }
+
+                parentId.startsWith(PREFIX_ALBUM) -> {
+                    val albId = parentId.removePrefix(PREFIX_ALBUM)
+                    val titleHint = queueResolutionManager.albumTitleHints[albId]
+                        ?: context.getString(R.string.auto_lib_albums)
+                    val tracks = withContext(Dispatchers.IO) {
+                        musicRepository.fetchAlbumOrPlaylistDetail(albId, titleHint).tracks
+                    }
+                    buildContainerChildrenWithShuffle(parentId, tracks, fromIndex, effectivePageSize)
+                }
+
+                parentId.startsWith(PREFIX_ARTIST) -> {
+                    val artId = parentId.removePrefix(PREFIX_ARTIST)
+                    val nameHint = queueResolutionManager.artistNameHints[artId] ?: artId
+                    val tracks = withContext(Dispatchers.IO) {
+                        musicRepository.fetchArtistDiscography(artId, nameHint).ifEmpty {
+                            musicRepository.fetchArtistDetail(artId, nameHint).popularTracks
+                        }
+                    }
+                    buildContainerChildrenWithShuffle(parentId, tracks, fromIndex, effectivePageSize)
+                }
+
+                parentId.startsWith(PREFIX_MIX) -> buildMixChildren(parentId, fromIndex, effectivePageSize)
+
+                parentId.startsWith(PREFIX_MOOD) -> {
+                    val query = parentId.removePrefix(PREFIX_MOOD)
+                    val tracks = withContext(Dispatchers.IO) {
+                        musicRepository.searchSongs(query)
+                    }
+                    buildContainerChildrenWithShuffle(parentId, tracks, fromIndex, effectivePageSize)
+                }
+
+                else -> emptyList()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "getChildren($parentId) failed gracefully: ${e.message}")
+            emptyList()
         }
 
-        val fromIndex = (page * safePageSize).coerceAtMost(allItems.size)
-        val toIndex = (fromIndex + safePageSize).coerceAtMost(allItems.size)
-        val paged = if (pageSize <= 0 || pageSize == Int.MAX_VALUE) {
-            allItems.take(MAX_PAGE_SIZE)
-        } else {
-            allItems.subList(fromIndex, toIndex)
-        }
-        return LibraryResult.ofItemList(paged, params)
+        return LibraryResult.ofItemList(pagedItems.take(MAX_PAGE_SIZE), params)
     }
 
     suspend fun getItem(mediaId: String): LibraryResult<MediaItem> {
@@ -314,7 +326,13 @@ class AndroidAutoBrowseTree(
         }
 
         val dummy = MediaItem.Builder().setMediaId(mediaId).build()
-        val resolved = queueResolutionManager.resolveFullMediaItem(dummy)
+        val resolved = try {
+            queueResolutionManager.resolveFullMediaItem(dummy)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            dummy
+        }
         return LibraryResult.ofItem(resolved, null)
     }
 
@@ -403,142 +421,201 @@ class AndroidAutoBrowseTree(
         )
     )
 
-    private suspend fun buildAndroidAutoHomeTabItems(): List<MediaItem> = withContext(Dispatchers.IO) {
-        queueResolutionManager.lastSearchTrackIds = emptySet()
-        // Clear lastBrowsedTracks so tapping any standalone song in Home builds a related queue
-        queueResolutionManager.lastBrowsedTracks = emptyList()
+    private data class PendingMediaItem(
+        val artworkKey: String?,
+        val artworkUrl: String?,
+        val circular: Boolean = false,
+        val build: (ByteArray?) -> MediaItem
+    )
 
-        val result = mutableListOf<MediaItem>()
+    private suspend fun buildAndroidAutoHomeTabItems(
+        fromIndex: Int,
+        pageSize: Int
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (fromIndex >= MAX_PAGE_SIZE) return@withContext emptyList()
+        queueResolutionManager.lastSearchTrackIds = emptySet()
+
         var recentTracks = musicRepository.observeRecentHistory(10).first()
         if (recentTracks.isEmpty() && musicRepository.isLoggedIn.value) {
-            musicRepository.syncRemoteLibraryIfLoggedIn()
-            recentTracks = musicRepository.observeRecentHistory(10).first()
+            try {
+                musicRepository.syncRemoteLibraryIfLoggedIn()
+                recentTracks = musicRepository.observeRecentHistory(10).first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
         val activePlaylists = musicRepository.observeActivePlaylists().first()
         val savedArtists = musicRepository.observeSavedArtists().first()
 
-        // 1. Quick 3x2 grid: Slot 1 Liked Songs, Slots 2-6 randomized mix (Playlists, Artists, Recent)
-        val quickGridItems = mutableListOf<MediaItem>()
-        quickGridItems.add(
-            itemFactory.browsableContainerItem(
-                id = NODE_LIB_LIKED,
-                title = context.getString(R.string.auto_root_liked),
-                subtitle = context.getString(R.string.library_liked_songs),
-                mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                childrenPlayableHint = CONTENT_STYLE_LIST_ITEM_HINT_VALUE,
-                iconRes = R.drawable.ic_aa_heart
-            )
+        val pendingItems = mutableListOf<PendingMediaItem>()
+
+        // 1. Quick 3x2 grid: Slot 1 Liked Songs, Slots 2-6 session-stable shuffled mix
+        pendingItems.add(
+            PendingMediaItem(artworkKey = null, artworkUrl = null) {
+                itemFactory.browsableContainerItem(
+                    id = NODE_LIB_LIKED,
+                    title = context.getString(R.string.auto_root_liked),
+                    subtitle = context.getString(R.string.library_liked_songs),
+                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                    childrenPlayableHint = CONTENT_STYLE_LIST_ITEM_HINT_VALUE,
+                    iconRes = R.drawable.ic_aa_heart
+                )
+            }
         )
 
-        val candidates = mutableListOf<suspend () -> MediaItem>()
+        val candidates = mutableListOf<PendingMediaItem>()
         activePlaylists.take(6).forEach { pl ->
-            candidates.add {
-                queueResolutionManager.albumTitleHints[pl.id] = pl.title
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(pl.id, pl.thumbnailUrls.firstOrNull().orEmpty())
-                itemFactory.browsableContainerItem(
-                    id = if (pl.id.startsWith("local_pl_")) "$PREFIX_PLAYLIST${pl.id}" else "$PREFIX_REMOTE_PLAYLIST${pl.id}",
-                    title = pl.title,
-                    subtitle = pl.author?.takeIf { it.isNotBlank() }?.let {
-                        "${context.getString(R.string.playlist_item_type)} • $it"
-                    } ?: context.getString(R.string.playlist_item_type),
-                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkBytes = art
-                )
-            }
+            queueResolutionManager.albumTitleHints[pl.id] = pl.title
+            val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
+            candidates.add(
+                PendingMediaItem(artworkKey = pl.id, artworkUrl = coverUrl) { art ->
+                    itemFactory.browsableContainerItem(
+                        id = if (pl.id.startsWith("local_pl_")) "$PREFIX_PLAYLIST${pl.id}" else "$PREFIX_REMOTE_PLAYLIST${pl.id}",
+                        title = pl.title,
+                        subtitle = pl.author?.takeIf { it.isNotBlank() }?.let {
+                            "${context.getString(R.string.playlist_item_type)} • $it"
+                        } ?: context.getString(R.string.playlist_item_type),
+                        mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                        childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                        artworkUri = coverUrl.takeIf { it.isNotBlank() },
+                        artworkBytes = art
+                    )
+                }
+            )
         }
         savedArtists.take(6).forEach { artSummary ->
-            candidates.add {
-                queueResolutionManager.artistNameHints[artSummary.id] = artSummary.name
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(artSummary.id, artSummary.thumbnailUrl)
-                itemFactory.playableArtistItem(
-                    id = "$PREFIX_ARTIST${artSummary.id}",
-                    title = artSummary.name,
-                    artworkUri = artSummary.thumbnailUrl,
-                    artworkBytes = art
-                )
-            }
+            queueResolutionManager.artistNameHints[artSummary.id] = artSummary.name
+            candidates.add(
+                PendingMediaItem(
+                    artworkKey = artSummary.id,
+                    artworkUrl = artSummary.thumbnailUrl,
+                    circular = true
+                ) { art ->
+                    itemFactory.playableArtistItem(
+                        id = "$PREFIX_ARTIST${artSummary.id}",
+                        title = artSummary.name,
+                        artworkUri = artSummary.thumbnailUrl,
+                        artworkBytes = art
+                    )
+                }
+            )
         }
         recentTracks.take(6).forEach { track ->
-            candidates.add {
-                queueResolutionManager.knownTracks[track.id] = track
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(track.id, track.thumbnailUrl)
-                TrackMediaItemMapper.toMediaItem(
-                    track = track,
-                    artworkBytes = art,
-                    groupTitle = null,
-                    playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
-                )
-            }
+            queueResolutionManager.knownTracks[track.id] = track
+            candidates.add(
+                PendingMediaItem(artworkKey = track.id, artworkUrl = track.thumbnailUrl) { art ->
+                    TrackMediaItemMapper.toMediaItem(
+                        track = track,
+                        artworkBytes = art,
+                        groupTitle = null,
+                        playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
+                    )
+                }
+            )
         }
 
-        val shuffledCandidates = candidates.shuffled(Random(System.currentTimeMillis() / 60_000L))
-        for (cand in shuffledCandidates) {
-            if (quickGridItems.size >= 6) break
-            quickGridItems.add(cand())
-        }
-        result.addAll(quickGridItems)
+        val shuffledCandidates = candidates.shuffled(Random(sessionShuffleSeed))
+        pendingItems.addAll(shuffledCandidates.take(5))
 
+        // 2. Home feed sections (collected as lightweight descriptors, capped at MAX_PAGE_SIZE before fetching art)
         val sections = try {
             musicRepository.buildHomeFeedSections(page = 0)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emptyList()
         }
 
         for (section in sections) {
+            val remaining = MAX_PAGE_SIZE - pendingItems.size
+            if (remaining <= 0) break
             val groupTitle = section.title
             if (section.id == "shelf_recent_carousel") {
-                if (recentTracks.isNotEmpty()) {
-                    result.addAll(
-                        itemFactory.toMediaItemsWithArtwork(
-                            tracks = recentTracks.take(5),
-                            groupTitle = groupTitle,
-                            updateLastBrowsed = false,
-                            playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
-                        )
+                recentTracks.take(minOf(5, remaining)).forEach { track ->
+                    queueResolutionManager.knownTracks[track.id] = track
+                    pendingItems.add(
+                        PendingMediaItem(artworkKey = track.id, artworkUrl = track.thumbnailUrl) { art ->
+                            TrackMediaItemMapper.toMediaItem(
+                                track = track,
+                                artworkBytes = art,
+                                groupTitle = groupTitle,
+                                playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
+                            )
+                        }
                     )
                 }
                 continue
             }
 
-            val shelfItems = section.items.take(8)
+            val shelfItems = section.items.take(minOf(8, remaining))
             if (shelfItems.isNotEmpty()) {
-                val mapped = coroutineScope {
-                    shelfItems.map { shelfItem ->
-                        async { mapShelfItemToAutoMediaItem(shelfItem, groupTitle) }
-                    }.awaitAll()
+                shelfItems.forEach { shelfItem ->
+                    pendingItems.add(createPendingShelfItem(shelfItem, groupTitle))
                 }
-                result.addAll(mapped)
             } else if (section.tracks.isNotEmpty()) {
-                result.addAll(
-                    itemFactory.toMediaItemsWithArtwork(
-                        tracks = section.tracks.take(8),
-                        groupTitle = groupTitle,
-                        updateLastBrowsed = false,
-                        playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
+                section.tracks.take(minOf(8, remaining)).forEach { track ->
+                    queueResolutionManager.knownTracks[track.id] = track
+                    pendingItems.add(
+                        PendingMediaItem(artworkKey = track.id, artworkUrl = track.thumbnailUrl) { art ->
+                            TrackMediaItemMapper.toMediaItem(
+                                track = track,
+                                artworkBytes = art,
+                                groupTitle = groupTitle,
+                                playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
+                            )
+                        }
                     )
+                }
+            }
+        }
+
+        if (pendingItems.size <= 1) {
+            val fallbackTracks = try {
+                musicRepository.searchSongs(FALLBACK_HOME_QUERY).take(15)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val groupTitle = context.getString(R.string.home_recommended)
+            fallbackTracks.take((MAX_PAGE_SIZE - pendingItems.size).coerceAtLeast(0)).forEach { track ->
+                queueResolutionManager.knownTracks[track.id] = track
+                pendingItems.add(
+                    PendingMediaItem(artworkKey = track.id, artworkUrl = track.thumbnailUrl) { art ->
+                        TrackMediaItemMapper.toMediaItem(
+                            track = track,
+                            artworkBytes = art,
+                            groupTitle = groupTitle,
+                            playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
+                        )
+                    }
                 )
             }
         }
 
-        if (result.isEmpty()) {
-            val fallbackTracks = musicRepository.searchSongs(FALLBACK_HOME_QUERY).take(15)
-            result.addAll(
-                itemFactory.toMediaItemsWithArtwork(
-                    tracks = fallbackTracks,
-                    groupTitle = context.getString(R.string.home_recommended),
-                    updateLastBrowsed = false,
-                    playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
-                )
-            )
+        // Paginate BEFORE fetching artwork so we only download bytes for the visible slice
+        val visibleSlice = slicePage(pendingItems.take(MAX_PAGE_SIZE), fromIndex, pageSize)
+        if (visibleSlice.isEmpty()) return@withContext emptyList()
+
+        prefetchArtworkBatch(
+            visibleSlice.mapNotNull { item ->
+                val key = item.artworkKey ?: return@mapNotNull null
+                val url = item.artworkUrl ?: ""
+                Triple(key, url, item.circular)
+            }
+        )
+
+        visibleSlice.map { item ->
+            val cachedArt = item.artworkKey?.let { autoArtworkCache.getCached(it, item.circular) }
+            item.build(cachedArt)
         }
-        result.take(MAX_PAGE_SIZE)
     }
 
-    private suspend fun mapShelfItemToAutoMediaItem(
+    private fun createPendingShelfItem(
         item: HomeShelfItem,
         groupTitle: String
-    ): MediaItem {
+    ): PendingMediaItem {
         return when (item.type) {
             HomeItemType.SONG -> {
                 val track = item.track ?: Track(
@@ -548,13 +625,14 @@ class AndroidAutoBrowseTree(
                     thumbnailUrl = item.thumbnailUrl
                 )
                 queueResolutionManager.knownTracks[track.id] = track
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(track.id, track.thumbnailUrl)
-                TrackMediaItemMapper.toMediaItem(
-                    track = track,
-                    artworkBytes = art,
-                    groupTitle = groupTitle,
-                    playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
-                )
+                PendingMediaItem(artworkKey = track.id, artworkUrl = track.thumbnailUrl) { art ->
+                    TrackMediaItemMapper.toMediaItem(
+                        track = track,
+                        artworkBytes = art,
+                        groupTitle = groupTitle,
+                        playableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE
+                    )
+                }
             }
             HomeItemType.MIX -> {
                 val mixKey = "$PREFIX_MIX${item.id}"
@@ -563,187 +641,264 @@ class AndroidAutoBrowseTree(
                     queueResolutionManager.containerTracksCache[mixKey] = item.tracks
                     item.tracks.forEach { queueResolutionManager.knownTracks[it.id] = it }
                 }
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(item.id, item.hdArtworkUrl)
-                itemFactory.browsableContainerItem(
-                    id = mixKey,
-                    title = item.title,
-                    subtitle = item.subtitle,
-                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkUri = item.hdArtworkUrl,
-                    artworkBytes = art,
-                    groupTitle = groupTitle
-                )
+                PendingMediaItem(artworkKey = item.id, artworkUrl = item.hdArtworkUrl) { art ->
+                    itemFactory.browsableContainerItem(
+                        id = mixKey,
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                        childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                        artworkUri = item.hdArtworkUrl,
+                        artworkBytes = art,
+                        groupTitle = groupTitle
+                    )
+                }
             }
             HomeItemType.ALBUM -> {
                 queueResolutionManager.albumTitleHints[item.id] = item.title
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(item.id, item.hdArtworkUrl)
-                itemFactory.browsableContainerItem(
-                    id = "$PREFIX_ALBUM${item.id}",
-                    title = item.title,
-                    subtitle = item.subtitle,
-                    mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
-                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkUri = item.hdArtworkUrl,
-                    artworkBytes = art,
-                    groupTitle = groupTitle
-                )
+                PendingMediaItem(artworkKey = item.id, artworkUrl = item.hdArtworkUrl) { art ->
+                    itemFactory.browsableContainerItem(
+                        id = "$PREFIX_ALBUM${item.id}",
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+                        childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                        artworkUri = item.hdArtworkUrl,
+                        artworkBytes = art,
+                        groupTitle = groupTitle
+                    )
+                }
             }
             HomeItemType.PLAYLIST -> {
                 val isLocal = item.id.startsWith("local_pl_")
                 val nodeId = if (isLocal) "$PREFIX_PLAYLIST${item.id}" else "$PREFIX_REMOTE_PLAYLIST${item.id}"
                 queueResolutionManager.albumTitleHints[item.id] = item.title
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(item.id, item.hdArtworkUrl)
-                itemFactory.browsableContainerItem(
-                    id = nodeId,
-                    title = item.title,
-                    subtitle = item.subtitle,
-                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkUri = item.hdArtworkUrl,
-                    artworkBytes = art,
-                    groupTitle = groupTitle
-                )
+                PendingMediaItem(artworkKey = item.id, artworkUrl = item.hdArtworkUrl) { art ->
+                    itemFactory.browsableContainerItem(
+                        id = nodeId,
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                        childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                        artworkUri = item.hdArtworkUrl,
+                        artworkBytes = art,
+                        groupTitle = groupTitle
+                    )
+                }
             }
             HomeItemType.ARTIST -> {
                 queueResolutionManager.artistNameHints[item.id] = item.title
-                val art = autoArtworkCache.fetchOrGetCachedArtwork(item.id, item.hdArtworkUrl, circular = true)
-                itemFactory.playableArtistItem(
-                    id = "$PREFIX_ARTIST${item.id}",
-                    title = item.title,
-                    artworkUri = item.hdArtworkUrl,
-                    artworkBytes = art,
+                PendingMediaItem(
+                    artworkKey = item.id,
+                    artworkUrl = item.hdArtworkUrl,
+                    circular = true
+                ) { art ->
+                    itemFactory.playableArtistItem(
+                        id = "$PREFIX_ARTIST${item.id}",
+                        title = item.title,
+                        artworkUri = item.hdArtworkUrl,
+                        artworkBytes = art,
+                        groupTitle = groupTitle
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun buildAndroidAutoSearchTabItems(
+        fromIndex: Int,
+        pageSize: Int
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (fromIndex >= MAX_PAGE_SIZE) return@withContext emptyList()
+        queueResolutionManager.lastSearchTrackIds = emptySet()
+
+        val (charts, _, moods) = try {
+            musicRepository.loadExploreItalyData()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Triple(emptyList(), emptyList(), emptyList())
+        }
+
+        val cappedMoods = moods.take(6)
+        val cappedCharts = charts.take((MAX_PAGE_SIZE - cappedMoods.size).coerceAtLeast(0))
+        if (cappedCharts.isNotEmpty()) {
+            cappedCharts.forEach { queueResolutionManager.knownTracks[it.id] = it }
+            queueResolutionManager.lastBrowsedTracks = cappedCharts
+            queueResolutionManager.lastBrowsedIsPlaylistContext = false
+            queueResolutionManager.lastBrowsedArtistName = null
+            queueResolutionManager.lastBrowsedArtistId = null
+        }
+
+        val totalSize = cappedMoods.size + cappedCharts.size
+        if (fromIndex >= totalSize) return@withContext emptyList()
+
+        val toIndex = (fromIndex + pageSize).coerceAtMost(totalSize)
+        val items = mutableListOf<MediaItem>()
+        val moodGroup = context.getString(R.string.explore_moods_genres)
+
+        if (fromIndex < cappedMoods.size) {
+            val moodEnd = toIndex.coerceAtMost(cappedMoods.size)
+            for (idx in fromIndex until moodEnd) {
+                val mood = cappedMoods[idx]
+                val tileBytes = autoArtworkCache.generateMoodTileBytes(mood.title, mood.colorHex)
+                items.add(
+                    itemFactory.browsableContainerItem(
+                        id = "$PREFIX_MOOD${mood.query}",
+                        title = mood.title,
+                        subtitle = moodGroup,
+                        mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                        childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                        artworkBytes = tileBytes,
+                        groupTitle = moodGroup
+                    )
+                )
+            }
+        }
+
+        if (toIndex > cappedMoods.size) {
+            val chartStart = (fromIndex - cappedMoods.size).coerceAtLeast(0)
+            val chartEnd = (toIndex - cappedMoods.size).coerceAtMost(cappedCharts.size)
+            val chartSlice = cappedCharts.subList(chartStart, chartEnd)
+            val trendingGroup = context.getString(R.string.search_trending)
+            items.addAll(
+                itemFactory.toMediaItemsWithArtwork(
+                    tracks = chartSlice,
+                    groupTitle = trendingGroup,
+                    updateLastBrowsed = false,
+                    playableHint = CONTENT_STYLE_LIST_ITEM_HINT_VALUE
+                )
+            )
+        }
+        items
+    }
+
+    private suspend fun buildPlaylistsChildren(
+        fromIndex: Int,
+        pageSize: Int
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        val isLoggedIn = musicRepository.isLoggedIn.value
+        if (isLoggedIn) {
+            if (musicRepository.remotePlaylists.value.isEmpty()) {
+                try {
+                    musicRepository.syncRemoteLibraryIfLoggedIn()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+            val pagePlaylists = slicePage(musicRepository.remotePlaylists.value, fromIndex, pageSize)
+            if (pagePlaylists.isEmpty()) return@withContext emptyList()
+
+            pagePlaylists.forEach { queueResolutionManager.albumTitleHints[it.id] = it.title }
+            prefetchArtworkBatch(
+                pagePlaylists.mapNotNull { pl ->
+                    val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
+                    if (coverUrl.isNotBlank()) Triple(pl.id, coverUrl, false) else null
+                }
+            )
+            val groupTitle = context.getString(R.string.library_yt_playlists)
+            pagePlaylists.map { pl ->
+                val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
+                itemFactory.browsableContainerItem(
+                    id = "$PREFIX_REMOTE_PLAYLIST${pl.id}",
+                    title = pl.title,
+                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                    artworkUri = coverUrl,
+                    artworkBytes = if (coverUrl.isNotBlank()) autoArtworkCache.getCached(pl.id) else null,
+                    groupTitle = groupTitle
+                )
+            }
+        } else {
+            val pagePlaylists = slicePage(musicRepository.observeLocalPlaylists().first(), fromIndex, pageSize)
+            if (pagePlaylists.isEmpty()) return@withContext emptyList()
+
+            pagePlaylists.forEach { queueResolutionManager.albumTitleHints[it.id] = it.title }
+            prefetchArtworkBatch(
+                pagePlaylists.mapNotNull { pl ->
+                    val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
+                    if (coverUrl.isNotBlank()) Triple(pl.id, coverUrl, false) else null
+                }
+            )
+            val groupTitle = context.getString(R.string.library_playlists)
+            pagePlaylists.map { pl ->
+                val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
+                itemFactory.browsableContainerItem(
+                    id = "$PREFIX_PLAYLIST${pl.id}",
+                    title = pl.title,
+                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                    artworkUri = coverUrl,
+                    artworkBytes = if (coverUrl.isNotBlank()) autoArtworkCache.getCached(pl.id) else null,
                     groupTitle = groupTitle
                 )
             }
         }
     }
 
-    private suspend fun buildAndroidAutoSearchTabItems(): List<MediaItem> = withContext(Dispatchers.IO) {
-        queueResolutionManager.lastSearchTrackIds = emptySet()
-        val (charts, _, moods) = musicRepository.loadExploreItalyData()
-        val items = mutableListOf<MediaItem>()
-
-        val moodGroup = context.getString(R.string.explore_moods_genres)
-        moods.take(6).forEach { mood ->
-            val tileBytes = autoArtworkCache.generateMoodTileBytes(mood.title, mood.colorHex)
-            items.add(
-                itemFactory.browsableContainerItem(
-                    id = "$PREFIX_MOOD${mood.query}",
-                    title = mood.title,
-                    subtitle = moodGroup,
-                    mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
-                    childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkBytes = tileBytes,
-                    groupTitle = moodGroup
-                )
-            )
-        }
-
-        val trendingGroup = context.getString(R.string.search_trending)
-        items.addAll(
-            itemFactory.toMediaItemsWithArtwork(
-                tracks = charts.take(20),
-                groupTitle = trendingGroup,
-                updateLastBrowsed = true,
-                playableHint = CONTENT_STYLE_LIST_ITEM_HINT_VALUE
-            )
-        )
-        items.take(MAX_PAGE_SIZE)
-    }
-
-    private suspend fun buildPlaylistsChildren(): List<MediaItem> = withContext(Dispatchers.IO) {
-        val isLoggedIn = musicRepository.isLoggedIn.value
-        if (isLoggedIn) {
-            if (musicRepository.remotePlaylists.value.isEmpty()) {
-                musicRepository.syncRemoteLibraryIfLoggedIn()
-            }
-            val remotePlaylists = musicRepository.remotePlaylists.value
-            coroutineScope {
-                remotePlaylists.map { pl ->
-                    async {
-                        queueResolutionManager.albumTitleHints[pl.id] = pl.title
-                        val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
-                        val art = if (coverUrl.isNotBlank()) autoArtworkCache.fetchOrGetCachedArtwork(pl.id, coverUrl) else null
-                        itemFactory.browsableContainerItem(
-                            id = "$PREFIX_REMOTE_PLAYLIST${pl.id}",
-                            title = pl.title,
-                            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                            childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                            artworkUri = coverUrl,
-                            artworkBytes = art,
-                            groupTitle = context.getString(R.string.library_yt_playlists)
-                        )
-                    }
-                }.awaitAll()
-            }
-        } else {
-            val localPlaylists = musicRepository.observeLocalPlaylists().first()
-            coroutineScope {
-                localPlaylists.map { pl ->
-                    async {
-                        queueResolutionManager.albumTitleHints[pl.id] = pl.title
-                        val coverUrl = pl.thumbnailUrls.firstOrNull().orEmpty()
-                        val art = if (coverUrl.isNotBlank()) autoArtworkCache.fetchOrGetCachedArtwork(pl.id, coverUrl) else null
-                        itemFactory.browsableContainerItem(
-                            id = "$PREFIX_PLAYLIST${pl.id}",
-                            title = pl.title,
-                            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                            childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                            artworkUri = coverUrl,
-                            artworkBytes = art,
-                            groupTitle = context.getString(R.string.library_playlists)
-                        )
-                    }
-                }.awaitAll()
-            }
-        }
-    }
-
-    private suspend fun buildAlbumsChildren(): List<MediaItem> = withContext(Dispatchers.IO) {
+    private suspend fun buildAlbumsChildren(
+        fromIndex: Int,
+        pageSize: Int
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
         val savedAlbums = musicRepository.observeSavedAlbums().first()
         val albums = if (savedAlbums.isNotEmpty()) {
             savedAlbums
         } else {
-            musicRepository.loadExploreItalyData().second.take(12)
+            try {
+                musicRepository.loadExploreItalyData().second.take(12)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
-        coroutineScope {
-            albums.map { alb ->
-                async {
-                    queueResolutionManager.albumTitleHints[alb.id] = alb.title
-                    val art = autoArtworkCache.fetchOrGetCachedArtwork(alb.id, alb.hdArtworkUrl)
-                    itemFactory.browsableContainerItem(
-                        id = "$PREFIX_ALBUM${alb.id}",
-                        title = alb.title,
-                        mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
-                        childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                        artworkUri = alb.hdArtworkUrl,
-                        artworkBytes = art
-                    )
-                }
-            }.awaitAll()
+        val pageAlbums = slicePage(albums, fromIndex, pageSize)
+        if (pageAlbums.isEmpty()) return@withContext emptyList()
+
+        pageAlbums.forEach { queueResolutionManager.albumTitleHints[it.id] = it.title }
+        prefetchArtworkBatch(
+            pageAlbums.map { alb -> Triple(alb.id, alb.hdArtworkUrl, false) }
+        )
+        pageAlbums.map { alb ->
+            itemFactory.browsableContainerItem(
+                id = "$PREFIX_ALBUM${alb.id}",
+                title = alb.title,
+                mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+                childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                artworkUri = alb.hdArtworkUrl,
+                artworkBytes = autoArtworkCache.getCached(alb.id)
+            )
         }
     }
 
-    private suspend fun buildArtistsChildren(): List<MediaItem> = withContext(Dispatchers.IO) {
+    private suspend fun buildArtistsChildren(
+        fromIndex: Int,
+        pageSize: Int
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
         val savedArtists = musicRepository.observeSavedArtists().first()
-        coroutineScope {
-            savedArtists.take(24).map { artist ->
-                async {
-                    queueResolutionManager.artistNameHints[artist.id] = artist.name
-                    val art = autoArtworkCache.fetchOrGetCachedArtwork(artist.id, artist.thumbnailUrl, circular = true)
-                    itemFactory.playableArtistItem(
-                        id = "$PREFIX_ARTIST${artist.id}",
-                        title = artist.name,
-                        artworkUri = artist.thumbnailUrl,
-                        artworkBytes = art
-                    )
-                }
-            }.awaitAll()
+        val pageArtists = slicePage(savedArtists, fromIndex, pageSize)
+        if (pageArtists.isEmpty()) return@withContext emptyList()
+
+        pageArtists.forEach { queueResolutionManager.artistNameHints[it.id] = it.name }
+        prefetchArtworkBatch(
+            pageArtists.map { artist -> Triple(artist.id, artist.thumbnailUrl, true) }
+        )
+        pageArtists.map { artist ->
+            itemFactory.playableArtistItem(
+                id = "$PREFIX_ARTIST${artist.id}",
+                title = artist.name,
+                artworkUri = artist.thumbnailUrl,
+                artworkBytes = autoArtworkCache.getCached(artist.id, circular = true)
+            )
         }
     }
 
-    private suspend fun buildMixChildren(parentId: String): List<MediaItem> {
+    private suspend fun buildMixChildren(
+        parentId: String,
+        fromIndex: Int,
+        pageSize: Int
+    ): List<MediaItem> {
         val mixId = parentId.removePrefix(PREFIX_MIX)
         val cached = queueResolutionManager.containerTracksCache[parentId].orEmpty()
         val tracks = if (cached.isNotEmpty()) {
@@ -752,55 +907,118 @@ class AndroidAutoBrowseTree(
             val titleHint = queueResolutionManager.albumTitleHints[mixId]
                 ?: context.getString(R.string.home_your_mixes)
             val resolvedTracks = withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     musicRepository.fetchAlbumOrPlaylistDetail(mixId, titleHint).tracks
-                }.getOrDefault(emptyList())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             if (resolvedTracks.isNotEmpty()) {
                 resolvedTracks
             } else {
-                // Fallback to related radio on a known/recent track only if mix resolution returned nothing
                 withContext(Dispatchers.IO) {
                     val seedTrack = queueResolutionManager.knownTracks[mixId]
                         ?: musicRepository.observeRecentHistory(1).first().firstOrNull()
                     if (seedTrack != null) {
-                        musicRepository.fetchRelatedQueueForTrack(seedTrack)
+                        try {
+                            musicRepository.fetchRelatedQueueForTrack(seedTrack)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
                     } else {
                         emptyList()
                     }
                 }
             }
         }
-        return buildContainerChildrenWithShuffle(parentId, tracks)
+        return buildContainerChildrenWithShuffle(parentId, tracks, fromIndex, pageSize)
     }
 
     private suspend fun buildContainerChildrenWithShuffle(
         containerKey: String,
-        tracks: List<Track>
+        tracks: List<Track>,
+        fromIndex: Int,
+        pageSize: Int
     ): List<MediaItem> {
         if (tracks.isEmpty()) return emptyList()
+        val boundedTracks = tracks.take(MAX_CONTAINER_CACHE_TRACKS)
         queueResolutionManager.lastSearchTrackIds = emptySet()
         val isPlaylistContainer = !containerKey.startsWith(PREFIX_MOOD)
         val isArtist = containerKey.startsWith(PREFIX_ARTIST)
         val artId = if (isArtist) containerKey.removePrefix(PREFIX_ARTIST) else null
         val artName = artId?.let { queueResolutionManager.artistNameHints[it] ?: it }
-        queueResolutionManager.containerTracksCache[containerKey] = tracks
+        queueResolutionManager.containerTracksCache[containerKey] = boundedTracks
         queueResolutionManager.containerIsPlaylistMap[containerKey] = isPlaylistContainer
-        tracks.forEach { queueResolutionManager.knownTracks[it.id] = it }
+        boundedTracks.forEach { queueResolutionManager.knownTracks[it.id] = it }
 
-        val shuffleItem = itemFactory.actionPlayableItem(
-            mediaId = "$PREFIX_ACTION_SHUFFLE$containerKey",
-            title = context.getString(R.string.action_shuffle_play),
-            iconRes = R.drawable.ic_aa_shuffle
-        )
-        val trackItems = itemFactory.toMediaItemsWithArtwork(
-            tracks = tracks,
-            artistContextName = artName,
-            artistContextId = artId,
-            isPlaylistContext = isPlaylistContainer,
-            playableHint = CONTENT_STYLE_LIST_ITEM_HINT_VALUE
-        )
-        return listOf(shuffleItem) + trackItems
+        queueResolutionManager.lastBrowsedTracks = boundedTracks
+        queueResolutionManager.lastBrowsedIsPlaylistContext = isPlaylistContainer
+        queueResolutionManager.lastBrowsedArtistName = artName
+        queueResolutionManager.lastBrowsedArtistId = artId
+
+        val totalItems = 1 + boundedTracks.size
+        if (fromIndex >= totalItems) return emptyList()
+
+        val includeShuffle = fromIndex == 0
+        val trackStart = (fromIndex - 1).coerceAtLeast(0)
+        val trackCount = (pageSize - if (includeShuffle) 1 else 0).coerceAtLeast(0)
+        val pageTracks = boundedTracks.drop(trackStart).take(trackCount)
+
+        val result = ArrayList<MediaItem>(pageTracks.size + if (includeShuffle) 1 else 0)
+        if (includeShuffle) {
+            result.add(
+                itemFactory.actionPlayableItem(
+                    mediaId = "$PREFIX_ACTION_SHUFFLE$containerKey",
+                    title = context.getString(R.string.action_shuffle_play),
+                    iconRes = R.drawable.ic_aa_shuffle
+                )
+            )
+        }
+        if (pageTracks.isNotEmpty()) {
+            result.addAll(
+                itemFactory.toMediaItemsWithArtwork(
+                    tracks = pageTracks,
+                    limit = pageTracks.size,
+                    artistContextName = artName,
+                    artistContextId = artId,
+                    isPlaylistContext = isPlaylistContainer,
+                    updateLastBrowsed = false,
+                    playableHint = CONTENT_STYLE_LIST_ITEM_HINT_VALUE
+                )
+            )
+        }
+        return result
+    }
+
+    private suspend fun prefetchArtworkBatch(
+        requests: List<Triple<String, String, Boolean>>
+    ) {
+        val missing = requests.filter { (key, url, circular) ->
+            url.isNotBlank() && autoArtworkCache.getCached(key, circular) == null
+        }
+        if (missing.isEmpty()) return
+        val semaphore = Semaphore(MAX_CONCURRENT_ARTWORK_FETCHES)
+        withTimeoutOrNull(ARTWORK_BATCH_TIMEOUT_MS) {
+            coroutineScope {
+                missing.map { (key, url, circular) ->
+                    async {
+                        semaphore.withPermit {
+                            autoArtworkCache.fetchOrGetCachedArtwork(key, url, circular)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    private fun <T> slicePage(items: List<T>, fromIndex: Int, pageSize: Int): List<T> {
+        if (items.isEmpty() || fromIndex >= items.size || pageSize <= 0) return emptyList()
+        val toIndex = (fromIndex + pageSize).coerceAtMost(items.size)
+        return items.subList(fromIndex, toIndex)
     }
 
     private fun extractContainerIdOrNull(mediaId: String): String? = when {
@@ -813,7 +1031,11 @@ class AndroidAutoBrowseTree(
     }
 
     companion object {
-        const val MAX_PAGE_SIZE = 50
+        private const val TAG = "GMusicAutoBrowse"
+        const val MAX_PAGE_SIZE = 30
+        private const val MAX_CONTAINER_CACHE_TRACKS = 100
+        private const val ARTWORK_BATCH_TIMEOUT_MS = 2_000L
+        private const val MAX_CONCURRENT_ARTWORK_FETCHES = 4
         private const val EXTRA_SEARCH_SUPPORTED = "android.media.browse.SEARCH_SUPPORTED"
         private const val FALLBACK_HOME_QUERY = "Top 50 Italia"
 

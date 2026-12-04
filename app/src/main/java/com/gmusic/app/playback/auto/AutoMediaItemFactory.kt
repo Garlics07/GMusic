@@ -19,7 +19,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Factory methods for building Android Auto browsable and playable [MediaItem]s.
@@ -73,21 +76,31 @@ class AutoMediaItemFactory(
             queueResolutionManager.lastBrowsedArtistName = artistContextName
             queueResolutionManager.lastBrowsedArtistId = artistContextId
         }
-        coroutineScope {
-            capped.map { track ->
-                async {
-                    val bytes = autoArtworkCache.fetchOrGetCachedArtwork(track.id, track.thumbnailUrl)
-                    TrackMediaItemMapper.toMediaItem(
-                        track = track,
-                        artworkBytes = bytes,
-                        groupTitle = groupTitle,
-                        artistContextName = artistContextName,
-                        artistContextId = artistContextId,
-                        isPlaylistContext = isPlaylistContext,
-                        playableHint = playableHint
-                    )
+        val missing = capped.filter { autoArtworkCache.getCached(it.id) == null }
+        if (missing.isNotEmpty()) {
+            val semaphore = Semaphore(MAX_CONCURRENT_ARTWORK_FETCHES)
+            withTimeoutOrNull(ARTWORK_BATCH_TIMEOUT_MS) {
+                coroutineScope {
+                    missing.map { track ->
+                        async {
+                            semaphore.withPermit {
+                                autoArtworkCache.fetchOrGetCachedArtwork(track.id, track.thumbnailUrl)
+                            }
+                        }
+                    }.awaitAll()
                 }
-            }.awaitAll()
+            }
+        }
+        capped.map { track ->
+            TrackMediaItemMapper.toMediaItem(
+                track = track,
+                artworkBytes = autoArtworkCache.getCached(track.id),
+                groupTitle = groupTitle,
+                artistContextName = artistContextName,
+                artistContextId = artistContextId,
+                isPlaylistContext = isPlaylistContext,
+                playableHint = playableHint
+            )
         }
     }
 
@@ -230,4 +243,9 @@ class AutoMediaItemFactory(
             .authority(context.packageName)
             .appendPath(resId.toString())
             .build()
+
+    companion object {
+        private const val MAX_CONCURRENT_ARTWORK_FETCHES = 4
+        private const val ARTWORK_BATCH_TIMEOUT_MS = 2_000L
+    }
 }

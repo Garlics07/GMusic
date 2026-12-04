@@ -7,7 +7,7 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.NotificationUtil
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.database.DatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.SimpleCache
@@ -23,6 +23,8 @@ import com.gmusic.app.R
 import com.gmusic.app.data.local.GMusicDao
 import com.gmusic.app.data.stream.StreamResolver
 import com.gmusic.app.data.stream.StreamUserAgentProvider
+import com.gmusic.app.di.DownloadCache
+import com.gmusic.app.di.StreamingHttpClient
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import dagger.Module
@@ -75,14 +77,13 @@ object DownloadModule {
     @Singleton
     fun provideDownloadManager(
         @ApplicationContext context: Context,
-        simpleCache: SimpleCache,
-        okHttpClient: OkHttpClient,
+        @DownloadCache downloadCache: SimpleCache,
+        databaseProvider: DatabaseProvider,
+        @StreamingHttpClient streamingHttpClient: OkHttpClient,
         streamResolver: StreamResolver,
-        dao: GMusicDao,
-        cacheEvictor: com.gmusic.app.playback.cache.HistoryProtectedCacheEvictor
+        dao: GMusicDao
     ): DownloadManager {
-        val dbProvider = StandaloneDatabaseProvider(context)
-        val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
+        val okHttpFactory = OkHttpDataSource.Factory(streamingHttpClient)
 
         val resolvingFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec: DataSpec ->
             val uri = dataSpec.uri
@@ -106,8 +107,8 @@ object DownloadModule {
         val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         return DownloadManager(
             context,
-            dbProvider,
-            simpleCache,
+            databaseProvider,
+            downloadCache,
             resolvingFactory,
             Executors.newFixedThreadPool(3)
         ).apply {
@@ -119,10 +120,16 @@ object DownloadModule {
                     finalException: Exception?
                 ) {
                     val trackId = download.request.id
-                    val completed = download.state == Download.STATE_COMPLETED
-                    ioScope.launch {
-                        cacheEvictor.setDownloaded(trackId, completed)
-                        dao.setTrackDownloaded(trackId, completed)
+                    when (download.state) {
+                        Download.STATE_COMPLETED -> {
+                            ioScope.launch { dao.setTrackDownloaded(trackId, true) }
+                        }
+                        Download.STATE_REMOVING,
+                        Download.STATE_FAILED,
+                        Download.STATE_STOPPED -> {
+                            ioScope.launch { dao.setTrackDownloaded(trackId, false) }
+                        }
+                        else -> Unit
                     }
                 }
 
@@ -201,7 +208,10 @@ class OfflineDownloadController @Inject constructor(
                 finalException: Exception?
             ) {
                 val trackId = download.request.id
-                if (download.state == Download.STATE_COMPLETED || download.state == Download.STATE_FAILED) {
+                if (download.state == Download.STATE_COMPLETED ||
+                    download.state == Download.STATE_FAILED ||
+                    download.state == Download.STATE_STOPPED
+                ) {
                     _activeDownloadingTracks.update { it - trackId }
                     _downloadProgress.update { it - trackId }
                     if (_activeDownloadingTracks.value.isEmpty()) {
@@ -229,39 +239,66 @@ class OfflineDownloadController @Inject constructor(
     private fun ensureProgressPolling() {
         if (progressPollingJob?.isActive == true) return
         progressPollingJob = scope.launch {
-            while (coroutineContext.isActive && _activeDownloadingTracks.value.isNotEmpty()) {
-                val currentDownloads = try {
-                    downloadManager.currentDownloads
-                } catch (_: Exception) {
-                    emptyList()
-                }
-
-                val updatedProgress = _downloadProgress.value.toMutableMap()
-                for ((id, _) in _activeDownloadingTracks.value) {
-                    val dl = currentDownloads.firstOrNull { it.request.id == id }
-                    if (dl != null) {
-                        if (dl.state == Download.STATE_COMPLETED) {
-                            _activeDownloadingTracks.update { it - id }
-                            updatedProgress.remove(id)
-                            continue
-                        } else if (dl.state == Download.STATE_FAILED) {
-                            _activeDownloadingTracks.update { it - id }
-                            updatedProgress.remove(id)
-                            continue
-                        }
-                        val pct = if (dl.percentDownloaded >= 0f) {
-                            (dl.percentDownloaded / 100f).coerceIn(0.08f, 0.99f)
-                        } else {
-                            ((updatedProgress[id] ?: 0.08f) + 0.03f).coerceAtMost(0.95f)
-                        }
-                        updatedProgress[id] = pct
-                    } else {
-                        val cur = updatedProgress[id] ?: 0.08f
-                        updatedProgress[id] = (cur + 0.02f).coerceAtMost(0.40f)
+            val missingPollCounts = mutableMapOf<String, Int>()
+            try {
+                while (coroutineContext.isActive && _activeDownloadingTracks.value.isNotEmpty()) {
+                    val currentDownloads = try {
+                        downloadManager.currentDownloads
+                    } catch (_: Exception) {
+                        emptyList()
                     }
+
+                    val updatedProgress = _downloadProgress.value.toMutableMap()
+                    val snapshot = _activeDownloadingTracks.value
+                    for ((id, _) in snapshot) {
+                        val dl = currentDownloads.firstOrNull { it.request.id == id }
+                        if (dl != null) {
+                            missingPollCounts.remove(id)
+                            if (dl.state == Download.STATE_COMPLETED ||
+                                dl.state == Download.STATE_FAILED ||
+                                dl.state == Download.STATE_STOPPED
+                            ) {
+                                _activeDownloadingTracks.update { it - id }
+                                updatedProgress.remove(id)
+                                continue
+                            }
+                            val pct = if (dl.percentDownloaded >= 0f) {
+                                (dl.percentDownloaded / 100f).coerceIn(0.08f, 0.99f)
+                            } else {
+                                ((updatedProgress[id] ?: 0.08f) + 0.03f).coerceAtMost(0.95f)
+                            }
+                            updatedProgress[id] = pct
+                        } else {
+                            val misses = (missingPollCounts[id] ?: 0) + 1
+                            missingPollCounts[id] = misses
+                            val indexed = try {
+                                downloadManager.downloadIndex.getDownload(id)
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val terminalOrTimedOut = indexed?.state == Download.STATE_COMPLETED ||
+                                indexed?.state == Download.STATE_FAILED ||
+                                indexed?.state == Download.STATE_STOPPED ||
+                                misses >= MAX_MISSING_POLLS
+                            if (terminalOrTimedOut) {
+                                Log.w(
+                                    TAG,
+                                    "Download polling terminato per $id (misses=$misses, indexedState=${indexed?.state})"
+                                )
+                                _activeDownloadingTracks.update { it - id }
+                                updatedProgress.remove(id)
+                                missingPollCounts.remove(id)
+                            } else {
+                                val cur = updatedProgress[id] ?: 0.08f
+                                updatedProgress[id] = (cur + 0.02f).coerceAtMost(0.40f)
+                            }
+                        }
+                    }
+                    _downloadProgress.value = updatedProgress
+                    delay(POLL_INTERVAL_MS)
                 }
-                _downloadProgress.value = updatedProgress
-                delay(400)
+            } finally {
+                progressPollingJob = null
             }
         }
     }
@@ -286,7 +323,7 @@ class OfflineDownloadController @Inject constructor(
                     /* foreground = */ false
                 )
             } catch (e: Exception) {
-                Log.w("GMusicAudio", "Avvio download diretto tramite DownloadManager: ${e.message}")
+                Log.w(TAG, "Avvio download diretto tramite DownloadManager: ${e.message}")
                 downloadManager.addDownload(request)
                 downloadManager.resumeDownloads()
             }
@@ -332,5 +369,11 @@ class OfflineDownloadController @Inject constructor(
             progressPollingJob?.cancel()
             progressPollingJob = null
         }
+    }
+
+    companion object {
+        private const val TAG = "GMusicAudio"
+        private const val POLL_INTERVAL_MS = 400L
+        private const val MAX_MISSING_POLLS = 25 // ~10s timeout if download never enters currentDownloads
     }
 }

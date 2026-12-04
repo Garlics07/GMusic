@@ -47,7 +47,6 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val recentTracks by viewModel.recentTracks.collectAsStateWithLifecycle()
-    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val savedArtists by viewModel.savedArtists.collectAsStateWithLifecycle()
     val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
@@ -93,7 +92,6 @@ fun HomeScreen(
             item(key = "home_top_header_and_grid") {
                 HomeQuickAccessHeader(
                     recentTracks = recentTracks,
-                    likedTracks = likedTracks,
                     playlists = playlists,
                     savedArtists = savedArtists,
                     isLoggedIn = isLoggedIn,

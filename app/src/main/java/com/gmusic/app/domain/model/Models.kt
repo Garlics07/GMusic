@@ -1,7 +1,12 @@
 package com.gmusic.app.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
+private val THUMB_WH_REGEX = Regex("=w\\d+-h\\d+[^&]*")
+private val THUMB_S_REGEX = Regex("=s\\d+[^&]*")
+
+@Immutable
 @Serializable
 data class Track(
     val id: String,
@@ -16,15 +21,28 @@ data class Track(
     val isDownloaded: Boolean = false
 ) {
     /**
-     * Restituisce l'URL della copertina in alta definizione per il Player (w800-h800 / maxresdefault).
+     * Restituisce l'URL della copertina in alta definizione per il Player (w800-h800 / hqdefault).
      */
     val hdArtworkUrl: String
         get() = upgradeThumbnailUrl(thumbnailUrl)
 
+    /**
+     * Restituisce l'URL della copertina a risoluzione media per liste e caroselli (w400-h400).
+     */
+    val mediumArtworkUrl: String
+        get() = mediumThumbnailUrl(thumbnailUrl)
+
     companion object {
-        fun upgradeThumbnailUrl(raw: String): String = when {
-            raw.contains("=w") -> raw.replace(Regex("=w\\d+-h\\d+[^&]*"), "=w1200-h1200-l90-rj")
-            raw.contains("=s") -> raw.replace(Regex("=s\\d+[^&]*"), "=w1200-h1200-l90-rj")
+        private const val HD_SIZE_SUFFIX = "=w800-h800-l90-rj"
+        private const val MEDIUM_SIZE_SUFFIX = "=w400-h400-l90-rj"
+
+        fun upgradeThumbnailUrl(raw: String): String = resizeThumbnailUrl(raw, HD_SIZE_SUFFIX)
+
+        fun mediumThumbnailUrl(raw: String): String = resizeThumbnailUrl(raw, MEDIUM_SIZE_SUFFIX)
+
+        private fun resizeThumbnailUrl(raw: String, sizeSuffix: String): String = when {
+            raw.contains("=w") -> raw.replace(THUMB_WH_REGEX, sizeSuffix)
+            raw.contains("=s") -> raw.replace(THUMB_S_REGEX, sizeSuffix)
             raw.contains("/default.jpg") -> raw.replace("/default.jpg", "/hqdefault.jpg")
             raw.contains("/mqdefault.jpg") -> raw.replace("/mqdefault.jpg", "/hqdefault.jpg")
             else -> raw
@@ -32,6 +50,7 @@ data class Track(
     }
 }
 
+@Immutable
 @Serializable
 data class AlbumSummary(
     val id: String,
@@ -42,8 +61,10 @@ data class AlbumSummary(
     val thumbnailUrl: String
 ) {
     val hdArtworkUrl: String get() = Track.upgradeThumbnailUrl(thumbnailUrl)
+    val mediumArtworkUrl: String get() = Track.mediumThumbnailUrl(thumbnailUrl)
 }
 
+@Immutable
 @Serializable
 data class ArtistSummary(
     val id: String,
@@ -52,8 +73,10 @@ data class ArtistSummary(
     val thumbnailUrl: String
 ) {
     val hdArtworkUrl: String get() = Track.upgradeThumbnailUrl(thumbnailUrl)
+    val mediumArtworkUrl: String get() = Track.mediumThumbnailUrl(thumbnailUrl)
 }
 
+@Immutable
 @Serializable
 data class PlaylistSummary(
     val id: String,
@@ -64,6 +87,7 @@ data class PlaylistSummary(
     val isLocal: Boolean = true
 )
 
+@Immutable
 @Serializable
 data class AlbumDetail(
     val id: String,
@@ -75,8 +99,10 @@ data class AlbumDetail(
     val tracks: List<Track> = emptyList()
 ) {
     val hdArtworkUrl: String get() = Track.upgradeThumbnailUrl(thumbnailUrl)
+    val mediumArtworkUrl: String get() = Track.mediumThumbnailUrl(thumbnailUrl)
 }
 
+@Immutable
 @Serializable
 data class ArtistDetail(
     val id: String,
@@ -90,6 +116,7 @@ data class ArtistDetail(
     val discography: List<Track> = emptyList()
 ) {
     val hdArtworkUrl: String get() = Track.upgradeThumbnailUrl(thumbnailUrl)
+    val mediumArtworkUrl: String get() = Track.mediumThumbnailUrl(thumbnailUrl)
 }
 
 @Serializable
@@ -101,6 +128,7 @@ enum class HomeItemType {
     ARTIST
 }
 
+@Immutable
 @Serializable
 data class HomeShelfItem(
     val id: String,
@@ -112,18 +140,20 @@ data class HomeShelfItem(
     val tracks: List<Track> = emptyList()
 ) {
     val hdArtworkUrl: String get() = Track.upgradeThumbnailUrl(thumbnailUrl)
+    val mediumArtworkUrl: String get() = Track.mediumThumbnailUrl(thumbnailUrl)
 }
 
 fun Track.toSongShelfItem(): HomeShelfItem = HomeShelfItem(
     id = id,
     title = title,
     subtitle = artistName,
-    thumbnailUrl = hdArtworkUrl,
+    thumbnailUrl = mediumArtworkUrl,
     type = HomeItemType.SONG,
     track = this,
     tracks = listOf(this)
 )
 
+@Immutable
 @Serializable
 data class HomeSection(
     val id: String = "",
@@ -135,6 +165,7 @@ data class HomeSection(
     val albums: List<AlbumSummary> = emptyList()
 )
 
+@Immutable
 @Serializable
 data class MoodGenreChip(
     val title: String,

@@ -80,6 +80,9 @@ class MusicRepository @Inject constructor(
     fun observePlaylistDetail(playlistId: String): Flow<Pair<PlaylistSummary?, List<Track>>> =
         libraryRepository.observePlaylistDetail(playlistId)
 
+    suspend fun getLocalHistoryTrackIdsSince(sinceTimestamp: Long): List<String> =
+        libraryRepository.getLocalHistoryTrackIdsSince(sinceTimestamp)
+
     suspend fun clearPlayHistory() =
         libraryRepository.clearPlayHistory()
 

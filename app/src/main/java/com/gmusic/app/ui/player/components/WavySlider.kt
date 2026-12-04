@@ -59,16 +59,21 @@ fun WavySlider(
         label = "wavyAmplitudeAnim"
     )
 
-    // Scorrimento continuo di fase dell'onda quando in riproduzione
-    val infiniteTransition = rememberInfiniteTransition(label = "wavePhaseTransition")
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (isPlaying) (2f * PI.toFloat()) else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = LinearEasing)
-        ),
-        label = "wavePhase"
-    )
+    // Scorrimento continuo di fase dell'onda solo quando in riproduzione (zero frame Choreographer in pausa)
+    val wavePhase = if (isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "wavePhaseTransition")
+        val phase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 2f * PI.toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing)
+            ),
+            label = "wavePhase"
+        )
+        phase
+    } else {
+        0f
+    }
 
     // Riutilizzo del Path per evitare continue allocazioni a 60/120 FPS nello scope di disegno (Zero GC churn)
     val wavePath = remember { Path() }

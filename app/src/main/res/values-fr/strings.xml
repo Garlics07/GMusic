@@ -159,6 +159,16 @@
     <string name="settings_storage_used">Espace utilisé</string>
     <string name="settings_cache_used_format">%1$d Mo utilisés</string>
     <string name="settings_cache_desc">Comprend les fichiers audio stockés dans le cache LRU temporaire de lecture.</string>
+    <string name="settings_playback_cache_title">Cache de lecture (Historique 24h + File)</string>
+    <string name="settings_playback_cache_desc">Conserve automatiquement les titres écoutés au cours des dernières 24 heures et la file active. Le vider ne supprime pas les téléchargements hors connexion.</string>
+    <string name="settings_storage_mb_format">%1$s Mo utilisés</string>
+    <string name="settings_ram_buffer_info">Mémoire tampon RAM active : %1$d titres (%2$s Mo)</string>
+    <string name="settings_clear_playback_cache">Vider le cache de lecture</string>
+    <string name="settings_queue_precache_title">Préchargement de la file (Voiture / Hors ligne)</string>
+    <string name="settings_queue_precache_desc">Nombre de titres suivants préchargés intégralement à l\'avance pour des transitions instantanées et une meilleure résistance dans les tunnels.</string>
+    <string name="settings_queue_precache_option">%1$d titres</string>
+    <string name="settings_downloads_storage_title">Téléchargements hors connexion</string>
+    <string name="settings_downloads_storage_desc">Stockés séparément du cache de streaming et protégés contre le nettoyage automatique.</string>
     <string name="settings_version_format">Version %1$s (Material Design 3)</string>
     <string name="settings_app_subtitle">Client de Streaming Audio Uniquement • Backend YouTube Music</string>
     <string name="settings_changelog_title">Journal des modifications de développement</string>
@@ -168,7 +178,9 @@
     <string name="settings_sync_playback_yt">Synchroniser les écoutes avec l\'historique YouTube</string>
     <string name="settings_sync_playback_yt_desc">Si désactivé (recommandé), les titres écoutés dans GMusic n\'apparaîtront pas dans l\'historique de lecture de votre compte Google/YouTube.</string>
     <string name="settings_privacy_search_info">Toutes les recherches, suggestions et explorations du catalogue dans GMusic sont 100% anonymes et ne sont jamais enregistrées dans l\'historique de recherche Google/YouTube.</string>
-    <string name="settings_changelog_v310_title">v3.1.0 (Actuelle) - Optimisations, Mix Réels &amp; Android Auto</string>
+    <string name="settings_changelog_v312_title">v3.1.2 (Actuelle) - Stabilité en Voiture, Cache 24h &amp; Préchargement</string>
+    <string name="settings_changelog_v312_desc">• Zéro coupure en voiture et sur Android Auto : pipeline de streaming dédié avec renouvellement automatique lors des changements de réseau/IP, reprise résiliente dans les tunnels et égaliseur DSP à la demande\n• Cache intelligent 24h : les titres écoutés au cours des dernières 24 heures et la file active restent protégés ; téléchargements hors connexion totalement isolés\n• Préchargement hybride RAM + Disque : mémoire tampon RAM étendue, cache de file RAM plafonné et préchargement configurable de 3 / 5 / 8 titres dans Paramètres → Cache\n• Optimisations mémoire, batterie et UI : position de défilement conservée à l\'ouverture du lecteur, animations mises en pause en arrière-plan, pochettes optimisées et améliorations Android Auto</string>
+    <string name="settings_changelog_v310_title">v3.1.0 - Optimisations, Mix Réels &amp; Android Auto</string>
     <string name="settings_changelog_v310_desc">• Mix réels et files associées : la lecture de mix et de titres depuis l\'Accueil ou la Recherche génère de véritables files YouTube Music\n• Grille Accueil Android Auto et reprise auto : nouvel affichage en grille, commandes vocales améliorées et reprise automatique de la lecture\n• Optimisations et nettoyage : dépendances allégées, APK plus compact, suppression du code et des ressources inutilisés et fluidité accrue</string>
     <string name="settings_changelog_v305_title">v3.0.5 - File Associée depuis la Recherche &amp; Aléatoire/Répéter sur Android Auto</string>
     <string name="settings_changelog_v305_desc">• File associée lors d\'une recherche : lire un titre depuis la recherche (Mobile, Android Auto et voix) crée désormais une file de titres associés au lieu des résultats de recherche\n• Contrôles Android Auto : ajout des boutons Aléatoire et Répéter (Playlist / Titre) dans l\'écran En cours de lecture, synchronisés avec le mobile\n• Répétition intelligente (Mobile et Android Auto) : Répéter la playlist est disponible uniquement dans une playlist/collection ; sinon seul Répéter le titre est proposé</string>

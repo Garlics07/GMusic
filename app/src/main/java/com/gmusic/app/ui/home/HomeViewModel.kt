@@ -1,5 +1,6 @@
 package com.gmusic.app.ui.home
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gmusic.app.data.download.OfflineDownloadController
@@ -11,6 +12,8 @@ import com.gmusic.app.domain.model.Track
 import com.gmusic.app.domain.model.toSongShelfItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+@Immutable
 data class HomeUiState(
     val sections: List<HomeSection> = emptyList(),
     val isLoading: Boolean = false,
@@ -37,9 +41,6 @@ class HomeViewModel @Inject constructor(
     val recentTracks: StateFlow<List<Track>> = musicRepository.observeRecentHistory(limit = 10)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val likedTracks: StateFlow<List<Track>> = musicRepository.observeLikedTracks()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     val playlists: StateFlow<List<PlaylistSummary>> = musicRepository.observeActivePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -52,6 +53,9 @@ class HomeViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private var loadJob: Job? = null
+    private var paginationJob: Job? = null
 
     init {
         loadNextPage()
@@ -99,8 +103,11 @@ class HomeViewModel @Inject constructor(
 
     fun refresh() {
         if (_uiState.value.isRefreshing) return
-        _uiState.update { it.copy(isRefreshing = true) }
-        viewModelScope.launch {
+        paginationJob?.cancel()
+        paginationJob = null
+        loadJob?.cancel()
+        _uiState.update { it.copy(isRefreshing = true, isLoading = false) }
+        loadJob = viewModelScope.launch {
             try {
                 musicRepository.syncRemoteLibraryIfLoggedIn()
                 val freshSections = musicRepository.buildHomeFeedSections(page = 0)
@@ -111,6 +118,8 @@ class HomeViewModel @Inject constructor(
                         canLoadMore = freshSections.isNotEmpty()
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
             } finally {
                 _uiState.update {
@@ -127,8 +136,9 @@ class HomeViewModel @Inject constructor(
         val current = _uiState.value
         if (current.isLoading || current.isRefreshing || !current.canLoadMore) return
         val nextPage = current.currentPage
+        paginationJob?.cancel()
         _uiState.update { it.copy(isLoading = true) }
-        viewModelScope.launch {
+        paginationJob = viewModelScope.launch {
             try {
                 val newSections = musicRepository.buildHomeFeedSections(page = nextPage)
                 _uiState.update { old ->
@@ -143,6 +153,8 @@ class HomeViewModel @Inject constructor(
                         canLoadMore = newSections.isNotEmpty()
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
             } finally {
                 _uiState.update { it.copy(isLoading = false) }

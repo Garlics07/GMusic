@@ -11,6 +11,7 @@ import com.gmusic.app.domain.model.Track
 import com.gmusic.app.domain.model.toSongShelfItem
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -29,14 +30,29 @@ class HomeFeedRepository @Inject constructor(
      */
     suspend fun buildHomeFeedSections(page: Int = 0): List<HomeSection> = withContext(Dispatchers.IO) {
         val sections = mutableListOf<HomeSection>()
-        val recentHistory = dao.observeRecentDistinctTracks(16).first().map { it.toDomain() }
-        val likedTracks = dao.observeLikedTracks().first().map { it.toDomain() }
-        val downloadedTracks = dao.observeDownloadedTracks().first().map { it.toDomain() }
-        val activePlaylists = libraryRepository.observeActivePlaylists().first()
-        val savedArtists = dao.observeSavedArtists().first().map { it.toDomain() }
 
         if (page == 0) {
-            val (homeFeed, exploreAlbums, radioSeed1, radioSeed2) = coroutineScope {
+            val (recentHistory, likedTracks, downloadedTracks, activePlaylists, savedArtists) = coroutineScope {
+                val recentDef = async { dao.observeRecentDistinctTracks(16).first().map { it.toDomain() } }
+                val likedDef = async { dao.observeLikedTracks().first().map { it.toDomain() } }
+                val downloadedDef = async { dao.observeDownloadedTracks().first().map { it.toDomain() } }
+                val playlistsDef = async { libraryRepository.observeActivePlaylists().first() }
+                val artistsDef = async { dao.observeSavedArtists().first().map { it.toDomain() } }
+                LocalHomeSnapshot(
+                    recentHistory = recentDef.await(),
+                    likedTracks = likedDef.await(),
+                    downloadedTracks = downloadedDef.await(),
+                    activePlaylists = playlistsDef.await(),
+                    savedArtists = artistsDef.await()
+                )
+            }
+
+            val initialThemes = listOf(
+                "Relax" to "Musica Relax Chill Italia",
+                "Allenamento" to "Musica Allenamento Carica"
+            )
+
+            val (homeFeed, exploreAlbums, radioSeed1, radioSeed2, themeSections) = coroutineScope {
                 val homeFeedDef = async {
                     try {
                         val feed = innerTubeClient.fetchHomeFeed()
@@ -45,6 +61,8 @@ class HomeFeedRepository @Inject constructor(
                         } else {
                             HomeFeedData(tracks = innerTubeClient.searchSongs("Top Brani Italia"))
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         HomeFeedData()
                     }
@@ -54,6 +72,8 @@ class HomeFeedRepository @Inject constructor(
                         innerTubeClient.fetchExploreNewReleases().ifEmpty {
                             innerTubeClient.searchAlbums("Nuove uscite Italia")
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         emptyList()
                     }
@@ -66,6 +86,8 @@ class HomeFeedRepository @Inject constructor(
                             innerTubeClient.fetchRadioTracks(seed1.id).ifEmpty {
                                 innerTubeClient.searchSongs(seed1.artistName)
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                             emptyList()
                         }
@@ -77,16 +99,42 @@ class HomeFeedRepository @Inject constructor(
                             innerTubeClient.fetchRadioTracks(seed2.id).ifEmpty {
                                 innerTubeClient.searchSongs(seed2.artistName)
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                             emptyList()
                         }
                     } else emptyList()
                 }
+                val themeDefs = initialThemes.map { (themeTitle, query) ->
+                    async {
+                        val tracks = try {
+                            libraryRepository.hydrateTrackFlags(
+                                innerTubeClient.searchSongs(query).take(12)
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (tracks.isNotEmpty()) {
+                            HomeSection(
+                                id = "shelf_theme_${themeTitle.lowercase()}",
+                                title = themeTitle,
+                                isSongShelf = true,
+                                items = tracks.map { it.toSongShelfItem() },
+                                tracks = tracks
+                            )
+                        } else null
+                    }
+                }
+
                 HomeLoadResult(
                     homeFeed = homeFeedDef.await(),
                     exploreAlbums = albumsDef.await(),
                     radioSeed1 = radio1Def.await(),
-                    radioSeed2 = radio2Def.await()
+                    radioSeed2 = radio2Def.await(),
+                    themeSections = themeDefs.mapNotNull { it.await() }
                 )
             }
 
@@ -98,7 +146,8 @@ class HomeFeedRepository @Inject constructor(
             val isOfflineFallback = feedTracks.isEmpty() &&
                 hydratedRadio1.isEmpty() &&
                 exploreAlbums.isEmpty() &&
-                ytmMixes.isEmpty()
+                ytmMixes.isEmpty() &&
+                themeSections.isEmpty()
 
             if (isOfflineFallback) {
                 if (downloadedTracks.isNotEmpty()) {
@@ -178,7 +227,7 @@ class HomeFeedRepository @Inject constructor(
                                 "Mix ${poolIdx + 1}"
                             },
                             subtitle = artistNames.ifBlank { seed.artistName },
-                            thumbnailUrl = seed.hdArtworkUrl,
+                            thumbnailUrl = seed.mediumArtworkUrl,
                             type = HomeItemType.MIX,
                             track = seed,
                             tracks = pool
@@ -277,7 +326,7 @@ class HomeFeedRepository @Inject constructor(
                         id = alb.id,
                         title = alb.title,
                         subtitle = "Album • ${alb.artistName}",
-                        thumbnailUrl = alb.hdArtworkUrl,
+                        thumbnailUrl = alb.mediumArtworkUrl,
                         type = HomeItemType.ALBUM
                     )
                 }
@@ -296,33 +345,8 @@ class HomeFeedRepository @Inject constructor(
                 )
             }
 
-            // 7. Scaffali tematici iniziali
-            val initialThemes = listOf(
-                "Relax" to "Musica Relax Chill Italia",
-                "Allenamento" to "Musica Allenamento Carica"
-            )
-            coroutineScope {
-                initialThemes.map { (themeTitle, query) ->
-                    async {
-                        val tracks = try {
-                            libraryRepository.hydrateTrackFlags(
-                                innerTubeClient.searchSongs(query).take(12)
-                            )
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        if (tracks.isNotEmpty()) {
-                            HomeSection(
-                                id = "shelf_theme_${themeTitle.lowercase()}",
-                                title = themeTitle,
-                                isSongShelf = true,
-                                items = tracks.map { it.toSongShelfItem() },
-                                tracks = tracks
-                            )
-                        } else null
-                    }
-                }.mapNotNull { it.await() }.forEach { sections.add(it) }
-            }
+            // 7. Scaffali tematici iniziali (già caricati in parallelo)
+            sections.addAll(themeSections)
         } else {
             val pagedThemes = listOf(
                 "Focus" to "Lo-Fi Focus Studio Strumentale",
@@ -348,6 +372,8 @@ class HomeFeedRepository @Inject constructor(
                             libraryRepository.hydrateTrackFlags(
                                 innerTubeClient.searchSongs(query).take(12)
                             )
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                             emptyList()
                         }
@@ -385,10 +411,19 @@ class HomeFeedRepository @Inject constructor(
             .filter { it.items.isNotEmpty() || it.tracks.isNotEmpty() }
     }
 
+    private data class LocalHomeSnapshot(
+        val recentHistory: List<Track>,
+        val likedTracks: List<Track>,
+        val downloadedTracks: List<Track>,
+        val activePlaylists: List<com.gmusic.app.domain.model.PlaylistSummary>,
+        val savedArtists: List<com.gmusic.app.domain.model.ArtistSummary>
+    )
+
     private data class HomeLoadResult(
         val homeFeed: HomeFeedData,
         val exploreAlbums: List<AlbumSummary>,
         val radioSeed1: List<Track>,
-        val radioSeed2: List<Track>
+        val radioSeed2: List<Track>,
+        val themeSections: List<HomeSection>
     )
 }

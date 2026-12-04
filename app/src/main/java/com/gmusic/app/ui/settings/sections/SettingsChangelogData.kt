@@ -13,6 +13,11 @@ data class ChangelogEntry(
 object SettingsChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            key = "v3.1.2",
+            titleRes = R.string.settings_changelog_v312_title,
+            descRes = R.string.settings_changelog_v312_desc
+        ),
+        ChangelogEntry(
             key = "v3.1.0",
             titleRes = R.string.settings_changelog_v310_title,
             descRes = R.string.settings_changelog_v310_desc

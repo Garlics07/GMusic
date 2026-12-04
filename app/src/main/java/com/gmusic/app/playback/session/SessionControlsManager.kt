@@ -8,6 +8,7 @@ import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.SessionCommand
 import com.gmusic.app.R
 import com.gmusic.app.data.repository.MusicRepository
+import com.gmusic.app.domain.model.Track
 import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import com.gmusic.app.widget.GMusicGlanceWidget
 import com.gmusic.app.widget.WidgetCommandActionCallback
@@ -22,7 +23,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Manages MediaSession custom layout buttons (Like, Shuffle, Repeat),
- * Glance widget synchronization, and widget command handling.
+ * deduplicated Glance widget synchronization, and widget command handling.
  */
 class SessionControlsManager(
     private val context: Context,
@@ -30,10 +31,18 @@ class SessionControlsManager(
     private val serviceScope: CoroutineScope,
     private val musicRepository: MusicRepository
 ) {
+    private data class WidgetStateKey(
+        val trackId: String?,
+        val title: String?,
+        val isLiked: Boolean,
+        val isPlaying: Boolean
+    )
+
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var currentLikeWatchJob: Job? = null
 
     @Volatile private var currentTrackLikedState: Boolean = false
+    @Volatile private var lastWidgetStateKey: WidgetStateKey? = null
 
     fun attachSession(session: MediaLibrarySession) {
         mediaLibrarySession = session
@@ -49,11 +58,7 @@ class SessionControlsManager(
                 updateSessionCustomLayout(isLikedOverride = isLiked)
                 val currentItem = player.currentMediaItem
                 val track = currentItem?.let { TrackMediaItemMapper.fromMediaItem(it).copy(isLiked = isLiked) }
-                GMusicGlanceWidget.updateAllWidgets(
-                    context = context,
-                    track = track,
-                    isPlaying = player.isPlaying
-                )
+                updateWidgetsIfChanged(track = track, isPlaying = player.isPlaying)
             }
         }
     }
@@ -71,8 +76,7 @@ class SessionControlsManager(
             }
             currentTrackLikedState = isLiked
             updateSessionCustomLayout(isLikedOverride = isLiked)
-            GMusicGlanceWidget.updateAllWidgets(
-                context = context,
+            updateWidgetsIfChanged(
                 track = baseTrack?.copy(isLiked = isLiked),
                 isPlaying = player.isPlaying
             )
@@ -144,8 +148,7 @@ class SessionControlsManager(
             val newLiked = musicRepository.toggleLike(track)
             currentTrackLikedState = newLiked
             updateSessionCustomLayout(isLikedOverride = newLiked)
-            GMusicGlanceWidget.updateAllWidgets(
-                context = context,
+            updateWidgetsIfChanged(
                 track = track.copy(isLiked = newLiked),
                 isPlaying = player.isPlaying
             )
@@ -215,6 +218,23 @@ class SessionControlsManager(
     fun release() {
         currentLikeWatchJob?.cancel()
         mediaLibrarySession = null
+        lastWidgetStateKey = null
+    }
+
+    private suspend fun updateWidgetsIfChanged(track: Track?, isPlaying: Boolean) {
+        val key = WidgetStateKey(
+            trackId = track?.id,
+            title = track?.title,
+            isLiked = track?.isLiked ?: false,
+            isPlaying = isPlaying
+        )
+        if (key == lastWidgetStateKey) return
+        lastWidgetStateKey = key
+        GMusicGlanceWidget.updateAllWidgets(
+            context = context,
+            track = track,
+            isPlaying = isPlaying
+        )
     }
 
     companion object {

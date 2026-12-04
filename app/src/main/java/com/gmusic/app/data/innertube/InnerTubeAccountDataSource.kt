@@ -1,6 +1,7 @@
 package com.gmusic.app.data.innertube
 
 import android.util.Log
+import com.gmusic.app.data.network.awaitResponse
 import com.gmusic.app.data.stream.StreamUserAgentProvider
 import com.gmusic.app.domain.model.AlbumSummary
 import com.gmusic.app.domain.model.ArtistSummary
@@ -8,14 +9,14 @@ import com.gmusic.app.domain.model.PlaylistSummary
 import com.gmusic.app.domain.model.Track
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Request
@@ -29,67 +30,82 @@ data class UserAccountInfo(
 class InnerTubeAccountDataSource @Inject constructor(
     private val httpClient: InnerTubeHttpClient
 ) {
-    suspend fun fetchAccountLikedTracks(): List<Track> = withContext(Dispatchers.IO) {
+    /**
+     * Restituisce `null` in caso di errore di rete/HTTP (così il chiamante non svuota il DB locale),
+     * oppure una lista (eventualmente vuota) quando il server ha risposto correttamente.
+     */
+    suspend fun fetchAccountLikedTracks(): List<Track>? = withContext(Dispatchers.IO) {
         if (!httpClient.isLoggedIn()) return@withContext emptyList()
         val tracks = mutableListOf<Track>()
+        var anySucceeded = false
         for (browseId in listOf("VLLM", "FEmusic_liked_videos")) {
             val payload = httpClient.buildWebRemixPayload {
                 put("browseId", browseId)
             }
             val root = httpClient.executeWebRemixPost("browse", payload) ?: continue
+            anySucceeded = true
             InnerTubeTrackParsers.collectMusicResponsiveListItems(root, tracks, onlyAudioSongs = false)
             if (tracks.isNotEmpty()) break
         }
-        tracks.distinctBy { it.id }
+        if (!anySucceeded) null else tracks.distinctBy { it.id }
     }
 
-    suspend fun fetchAccountPlaylists(): List<PlaylistSummary> = withContext(Dispatchers.IO) {
+    suspend fun fetchAccountPlaylists(): List<PlaylistSummary>? = withContext(Dispatchers.IO) {
         if (!httpClient.isLoggedIn()) return@withContext emptyList()
         val playlists = mutableListOf<PlaylistSummary>()
+        var anySucceeded = false
         for (browseId in listOf("FEmusic_liked_playlists", "FEmusic_library_landing")) {
             val payload = httpClient.buildWebRemixPayload {
                 put("browseId", browseId)
             }
             val root = httpClient.executeWebRemixPost("browse", payload) ?: continue
+            anySucceeded = true
             InnerTubeBrowseParsers.collectTwoRowItemPlaylists(root, playlists, isLocal = false)
             InnerTubeBrowseParsers.collectPlaylistItems(root, playlists, isLocal = false)
             if (playlists.isNotEmpty()) break
         }
-        playlists
-            .filter { it.id != "VLLM" && it.id != "LM" && it.id != "VLSE" }
-            .distinctBy { it.id }
+        if (!anySucceeded) {
+            null
+        } else {
+            playlists
+                .filter { it.id != "VLLM" && it.id != "LM" && it.id != "VLSE" }
+                .distinctBy { it.id }
+        }
     }
 
-    suspend fun fetchAccountHistoryTracks(): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun fetchAccountHistoryTracks(): List<Track>? = withContext(Dispatchers.IO) {
         if (!httpClient.isLoggedIn()) return@withContext emptyList()
         val payload = httpClient.buildWebRemixPayload {
             put("browseId", "FEmusic_history")
         }
-        val root = httpClient.executeWebRemixPost("browse", payload) ?: return@withContext emptyList()
+        val root = httpClient.executeWebRemixPost("browse", payload) ?: return@withContext null
         val tracks = mutableListOf<Track>()
         InnerTubeTrackParsers.collectMusicResponsiveListItems(root, tracks, onlyAudioSongs = false)
         InnerTubeTrackParsers.collectTwoRowItemTracks(root, tracks)
         tracks.distinctBy { it.id }
     }
 
-    suspend fun fetchAccountSavedAlbums(): List<AlbumSummary> = withContext(Dispatchers.IO) {
+    suspend fun fetchAccountSavedAlbums(): List<AlbumSummary>? = withContext(Dispatchers.IO) {
         if (!httpClient.isLoggedIn()) return@withContext emptyList()
         val albums = mutableListOf<AlbumSummary>()
+        var anySucceeded = false
         for (browseId in listOf("FEmusic_liked_albums", "FEmusic_library_landing")) {
             val payload = httpClient.buildWebRemixPayload {
                 put("browseId", browseId)
             }
             val root = httpClient.executeWebRemixPost("browse", payload) ?: continue
+            anySucceeded = true
             InnerTubeBrowseParsers.collectTwoRowItemAlbums(root, albums)
             InnerTubeBrowseParsers.collectAlbumItems(root, albums)
             if (albums.isNotEmpty()) break
         }
-        albums.distinctBy { it.id }
+        if (!anySucceeded) null else albums.distinctBy { it.id }
     }
 
-    suspend fun fetchAccountSavedArtists(): List<ArtistSummary> = withContext(Dispatchers.IO) {
+    suspend fun fetchAccountSavedArtists(): List<ArtistSummary>? = withContext(Dispatchers.IO) {
         if (!httpClient.isLoggedIn()) return@withContext emptyList()
         val artists = mutableListOf<ArtistSummary>()
+        var anySucceeded = false
         for (browseId in listOf(
             "FEmusic_library_corpus_artists",
             "FEmusic_subscribed_artists"
@@ -98,11 +114,12 @@ class InnerTubeAccountDataSource @Inject constructor(
                 put("browseId", browseId)
             }
             val root = httpClient.executeWebRemixPost("browse", payload) ?: continue
+            anySucceeded = true
             InnerTubeBrowseParsers.collectArtistItems(root, artists)
             InnerTubeBrowseParsers.collectTwoRowItemArtists(root, artists)
             if (artists.isNotEmpty()) break
         }
-        artists.distinctBy { it.id }
+        if (!anySucceeded) null else artists.distinctBy { it.id }
     }
 
     suspend fun fetchAccountInfo(): UserAccountInfo = withContext(Dispatchers.IO) {
@@ -153,7 +170,7 @@ class InnerTubeAccountDataSource @Inject constructor(
             put("privacyStatus", "PRIVATE")
         }
         val resp = httpClient.executeWebRemixPost("playlist/create", payload) ?: return@withContext null
-        resp["playlistId"]?.jsonPrimitive?.contentOrNull
+        (resp["playlistId"] as? JsonPrimitive)?.contentOrNull
     }
 
     suspend fun renameRemotePlaylist(remotePlaylistId: String, newTitle: String): Boolean =
@@ -236,7 +253,6 @@ class InnerTubeAccountDataSource @Inject constructor(
             val signatureTimestamp = (System.currentTimeMillis() / 1000 / 86400).toInt() - 1
             val playerPayload = httpClient.buildWebRemixPayload {
                 put("videoId", videoId)
-                put("video_id", videoId)
                 put("cpn", cpn)
                 putJsonObject("playbackContext") {
                     putJsonObject("contentPlaybackContext") {
@@ -246,9 +262,9 @@ class InnerTubeAccountDataSource @Inject constructor(
                 }
             }
             val resp = httpClient.executeWebRemixPost("player", playerPayload)
-            val tracking = resp?.get("playbackTracking")?.jsonObject
-            val playbackUrl = tracking?.get("videostatsPlaybackUrl")?.jsonObject?.get("baseUrl")?.jsonPrimitive?.contentOrNull
-            val watchtimeUrl = tracking?.get("videostatsWatchtimeUrl")?.jsonObject?.get("baseUrl")?.jsonPrimitive?.contentOrNull
+            val tracking = resp?.get("playbackTracking") as? JsonObject
+            val playbackUrl = ((tracking?.get("videostatsPlaybackUrl") as? JsonObject)?.get("baseUrl") as? JsonPrimitive)?.contentOrNull
+            val watchtimeUrl = ((tracking?.get("videostatsWatchtimeUrl") as? JsonObject)?.get("baseUrl") as? JsonPrimitive)?.contentOrNull
 
             val cookie = httpClient.authCredentialStore.getRawCookies().orEmpty()
             val authHeader = httpClient.authCredentialStore.buildSapisidHashHeader(InnerTubeHttpClient.ORIGIN_YTM)
@@ -280,16 +296,18 @@ class InnerTubeAccountDataSource @Inject constructor(
                 if (!authHeader.isNullOrBlank()) {
                     reqBuilder.header("Authorization", authHeader)
                 }
-                val callResp = httpClient.okHttpClient.newCall(reqBuilder.build()).execute()
-                val code = callResp.code
-                callResp.close()
-                Log.d(TAG, "reportPlayback ping HTTP $code per $target")
-                if (code in 200..299) {
-                    anySuccess = true
+                httpClient.okHttpClient.newCall(reqBuilder.build()).awaitResponse().use { callResp ->
+                    val code = callResp.code
+                    Log.d(TAG, "reportPlayback ping HTTP $code per $target")
+                    if (code in 200..299) {
+                        anySuccess = true
+                    }
                 }
             }
             Log.i(TAG, "Cronologia YouTube Music sincronizzata per brano $videoId (success: $anySuccess)")
             anySuccess
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Impossibile sincronizzare ascolto su YouTube Music: ${e.message}")
             false

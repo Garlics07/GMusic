@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -110,10 +110,10 @@ fun HomeShelfSection(
             contentPadding = PaddingValues(start = contentStartPadding, end = contentEndPadding),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(
+            itemsIndexed(
                 items = shelfItems,
-                key = { item -> "${section.id}_${item.type}_${item.id}" }
-            ) { item ->
+                key = { index, item -> "${section.id}_${item.type}_${item.id}_$index" }
+            ) { _, item ->
                 HomeShelfCard(
                     item = item,
                     onClick = { onItemClick(item) },
@@ -157,7 +157,7 @@ private fun HomeShelfCard(
         horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start
     ) {
         AsyncImage(
-            model = item.hdArtworkUrl,
+            model = item.mediumArtworkUrl,
             contentDescription = item.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier

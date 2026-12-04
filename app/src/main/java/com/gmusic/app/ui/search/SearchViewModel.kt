@@ -1,5 +1,6 @@
 package com.gmusic.app.ui.search
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gmusic.app.data.download.OfflineDownloadController
@@ -29,6 +30,7 @@ enum class SearchFilter(val key: String) {
     PLAYLISTS("playlists")
 }
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val filter: SearchFilter = SearchFilter.ALL,

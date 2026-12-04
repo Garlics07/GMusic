@@ -189,7 +189,9 @@ fun MiniPlayerBar(
                     } else {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(R.string.player_now_playing),
+                            contentDescription = stringResource(
+                                if (state.isPlaying) R.string.player_pause else R.string.player_play
+                            ),
                             modifier = Modifier.size(24.dp)
                         )
                     }

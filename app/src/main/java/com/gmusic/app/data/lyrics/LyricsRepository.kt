@@ -2,17 +2,24 @@ package com.gmusic.app.data.lyrics
 
 import com.gmusic.app.data.local.GMusicDao
 import com.gmusic.app.data.local.LyricsCacheEntity
+import com.gmusic.app.data.network.awaitResponse
+import com.gmusic.app.di.ResolutionHttpClient
 import com.gmusic.app.domain.model.Track
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -30,7 +37,7 @@ data class TrackLyrics(
 @Singleton
 class LyricsRepository @Inject constructor(
     private val dao: GMusicDao,
-    private val okHttpClient: OkHttpClient,
+    @ResolutionHttpClient private val okHttpClient: OkHttpClient,
     private val json: Json
 ) {
     private sealed interface LrclibFetchResult {
@@ -39,10 +46,11 @@ class LyricsRepository @Inject constructor(
         data object NetworkError : LrclibFetchResult
     }
 
+    private val inFlightRequests = ConcurrentHashMap<String, CompletableDeferred<TrackLyrics?>>()
+
     /**
-     * Recupera il testo sincronizzato da LRCLIB con caching in Room (`lyrics_cache`).
-     * Le voci negative (`hasLyrics = false`) scadono dopo 7 giorni e non vengono salvate
-     * in caso di errori di rete/IO transitori.
+     * Recupera il testo sincronizzato da LRCLIB con caching in Room (`lyrics_cache`)
+     * e deduplica SingleFlight per evitare richieste duplicate sullo stesso brano.
      */
     suspend fun getLyricsForTrack(track: Track): TrackLyrics? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -55,8 +63,34 @@ class LyricsRepository @Inject constructor(
             }
         }
 
+        inFlightRequests[track.id]?.let { existing ->
+            return@withContext existing.await()
+        }
+
+        val created = CompletableDeferred<TrackLyrics?>()
+        val raced = inFlightRequests.putIfAbsent(track.id, created)
+        if (raced != null) {
+            return@withContext raced.await()
+        }
+
+        try {
+            val result = fetchAndCacheLyrics(track)
+            created.complete(result)
+            result
+        } catch (e: CancellationException) {
+            created.cancel(e)
+            throw e
+        } catch (t: Throwable) {
+            created.complete(null)
+            null
+        } finally {
+            inFlightRequests.remove(track.id, created)
+        }
+    }
+
+    private suspend fun fetchAndCacheLyrics(track: Track): TrackLyrics? {
         val cleanTitle = cleanTrackTitle(track.title)
-        val cleanArtist = track.artistName.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+        val cleanArtist = track.artistName.replace(TOPIC_SUFFIX_REGEX, "").trim()
 
         val encodedTitle = URLEncoder.encode(cleanTitle, "UTF-8")
         val encodedArtist = URLEncoder.encode(cleanArtist, "UTF-8")
@@ -72,16 +106,22 @@ class LyricsRepository @Inject constructor(
         val getResult = fetchFromLrclibGet(getUrl, track.id)
         if (getResult is LrclibFetchResult.Found) {
             dao.upsertLyricsCache(getResult.entity)
-            return@withContext parseCachedEntity(getResult.entity)
+            return parseCachedEntity(getResult.entity)
         }
 
-        // 2. Fallback /api/search?q=
+        // 2. Fallback /api/search?q= filtrato per durata (<= 12s) e match titolo/artista
         val searchQ = URLEncoder.encode("$cleanArtist $cleanTitle", "UTF-8")
         val searchUrl = "https://lrclib.net/api/search?q=$searchQ"
-        val searchResult = fetchFromLrclibSearch(searchUrl, track.id)
+        val searchResult = fetchFromLrclibSearch(
+            url = searchUrl,
+            trackId = track.id,
+            expectedTitle = cleanTitle,
+            expectedArtist = cleanArtist,
+            expectedDurationSec = track.durationSeconds
+        )
         if (searchResult is LrclibFetchResult.Found) {
             dao.upsertLyricsCache(searchResult.entity)
-            return@withContext parseCachedEntity(searchResult.entity)
+            return parseCachedEntity(searchResult.entity)
         }
 
         // Salva cache negativa solo se entrambe le chiamate non hanno fallito per errori di rete/IO
@@ -96,16 +136,16 @@ class LyricsRepository @Inject constructor(
                 )
             )
         }
-        null
+        return null
     }
 
-    private fun fetchFromLrclibGet(url: String, trackId: String): LrclibFetchResult {
+    private suspend fun fetchFromLrclibGet(url: String, trackId: String): LrclibFetchResult {
         return try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "GMusic/1.0 (https://github.com/gmusic)")
+                .header("User-Agent", LRCLIB_USER_AGENT)
                 .build()
-            okHttpClient.newCall(req).execute().use { resp ->
+            okHttpClient.newCall(req).awaitResponse().use { resp ->
                 if (resp.code == 404) return LrclibFetchResult.NotFound
                 if (!resp.isSuccessful) {
                     return if (resp.code >= 500 || resp.code == 429 || resp.code == 408) {
@@ -115,9 +155,9 @@ class LyricsRepository @Inject constructor(
                     }
                 }
                 val body = resp.body?.string() ?: return LrclibFetchResult.NotFound
-                val obj = json.parseToJsonElement(body).jsonObject
-                val synced = obj["syncedLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val plain = obj["plainLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val obj = json.parseToJsonElement(body) as? JsonObject ?: return LrclibFetchResult.NotFound
+                val synced = (obj["syncedLyrics"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val plain = (obj["plainLyrics"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 if (synced == null && plain == null) return LrclibFetchResult.NotFound
                 LrclibFetchResult.Found(
                     LyricsCacheEntity(
@@ -128,18 +168,26 @@ class LyricsRepository @Inject constructor(
                     )
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             LrclibFetchResult.NetworkError
         }
     }
 
-    private fun fetchFromLrclibSearch(url: String, trackId: String): LrclibFetchResult {
+    private suspend fun fetchFromLrclibSearch(
+        url: String,
+        trackId: String,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationSec: Long
+    ): LrclibFetchResult {
         return try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "GMusic/1.0 (https://github.com/gmusic)")
+                .header("User-Agent", LRCLIB_USER_AGENT)
                 .build()
-            okHttpClient.newCall(req).execute().use { resp ->
+            okHttpClient.newCall(req).awaitResponse().use { resp ->
                 if (resp.code == 404) return LrclibFetchResult.NotFound
                 if (!resp.isSuccessful) {
                     return if (resp.code >= 500 || resp.code == 429 || resp.code == 408) {
@@ -149,15 +197,43 @@ class LyricsRepository @Inject constructor(
                     }
                 }
                 val body = resp.body?.string() ?: return LrclibFetchResult.NotFound
-                val arr = json.parseToJsonElement(body).jsonArray
+                val arr = json.parseToJsonElement(body) as? JsonArray ?: return LrclibFetchResult.NotFound
                 if (arr.isEmpty()) return LrclibFetchResult.NotFound
 
-                val bestObj = arr.map { it.jsonObject }.firstOrNull {
-                    !it["syncedLyrics"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
-                } ?: arr.first().jsonObject
+                val normExpectedTitle = normalizeForMatch(expectedTitle)
+                val normExpectedArtist = normalizeForMatch(expectedArtist)
 
-                val synced = bestObj["syncedLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val plain = bestObj["plainLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val matchingObjects = arr.mapNotNull { it as? JsonObject }.filter { obj ->
+                    val hasText = !(obj["syncedLyrics"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank() ||
+                        !(obj["plainLyrics"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+                    if (!hasText) return@filter false
+
+                    // Controllo durata (tolleranza <= 12s)
+                    val candidateDuration = (obj["duration"] as? JsonPrimitive)?.doubleOrNull
+                    if (expectedDurationSec > 0L && candidateDuration != null && candidateDuration > 0.0) {
+                        if (abs(candidateDuration - expectedDurationSec.toDouble()) > MAX_DURATION_DELTA_SEC) {
+                            return@filter false
+                        }
+                    }
+
+                    // Controllo titolo & artista
+                    val candidateTitle = normalizeForMatch(
+                        cleanTrackTitle((obj["trackName"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+                    )
+                    val candidateArtist = normalizeForMatch(
+                        (obj["artistName"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    )
+                    titlesMatch(normExpectedTitle, candidateTitle) &&
+                        artistsMatch(normExpectedArtist, candidateArtist)
+                }
+
+                val bestObj = matchingObjects.firstOrNull {
+                    !(it["syncedLyrics"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+                } ?: matchingObjects.firstOrNull()
+                    ?: return LrclibFetchResult.NotFound
+
+                val synced = (bestObj["syncedLyrics"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val plain = (bestObj["plainLyrics"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 if (synced == null && plain == null) return LrclibFetchResult.NotFound
                 LrclibFetchResult.Found(
                     LyricsCacheEntity(
@@ -168,9 +244,40 @@ class LyricsRepository @Inject constructor(
                     )
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             LrclibFetchResult.NetworkError
         }
+    }
+
+    private fun normalizeForMatch(raw: String): String =
+        raw.lowercase()
+            .replace(NON_ALNUM_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+
+    private fun titlesMatch(expected: String, candidate: String): Boolean {
+        if (expected.isEmpty() || candidate.isEmpty()) return false
+        if (expected == candidate || expected.contains(candidate) || candidate.contains(expected)) {
+            return true
+        }
+        val expectedTokens = expected.split(" ").filter { it.length >= 2 }.toSet()
+        val candidateTokens = candidate.split(" ").filter { it.length >= 2 }.toSet()
+        if (expectedTokens.isEmpty() || candidateTokens.isEmpty()) return false
+        val overlap = expectedTokens.intersect(candidateTokens).size
+        val minSize = minOf(expectedTokens.size, candidateTokens.size)
+        return overlap.toDouble() / minSize.toDouble() >= 0.6
+    }
+
+    private fun artistsMatch(expected: String, candidate: String): Boolean {
+        if (expected.isEmpty() || candidate.isEmpty()) return true
+        if (expected == candidate || expected.contains(candidate) || candidate.contains(expected)) {
+            return true
+        }
+        val expectedTokens = expected.split(" ").filter { it.length >= 2 }.toSet()
+        val candidateTokens = candidate.split(" ").filter { it.length >= 2 }.toSet()
+        return expectedTokens.intersect(candidateTokens).isNotEmpty()
     }
 
     private fun parseCachedEntity(entity: LyricsCacheEntity): TrackLyrics? {
@@ -201,10 +308,9 @@ class LyricsRepository @Inject constructor(
     }
 
     private fun parseSyncedLrc(lrc: String): List<LyricLine> {
-        val regex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?](.*)")
         val list = mutableListOf<LyricLine>()
         for (rawLine in lrc.lines()) {
-            val match = regex.find(rawLine.trim()) ?: continue
+            val match = LRC_LINE_REGEX.find(rawLine.trim()) ?: continue
             val min = match.groupValues[1].toLongOrNull() ?: 0L
             val sec = match.groupValues[2].toLongOrNull() ?: 0L
             val fracStr = match.groupValues[3]
@@ -228,11 +334,20 @@ class LyricsRepository @Inject constructor(
     }
 
     private fun cleanTrackTitle(raw: String): String =
-        raw.replace(Regex("(?i)\\((official|lyric|audio|video|remastered|hd|hq)[^)]*\\)"), "")
-            .replace(Regex("(?i)\\[(official|lyric|audio|video|remastered|hd|hq)[^]]*]"), "")
+        raw.replace(PAREN_TAG_REGEX, "")
+            .replace(BRACKET_TAG_REGEX, "")
             .trim()
 
     companion object {
+        private const val LRCLIB_USER_AGENT = "GMusic/3.1 (https://github.com/gmusic)"
         private const val NEGATIVE_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val MAX_DURATION_DELTA_SEC = 12.0
+
+        private val TOPIC_SUFFIX_REGEX = Regex("(?i)\\s*-\\s*topic$")
+        private val LRC_LINE_REGEX = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?](.*)")
+        private val PAREN_TAG_REGEX = Regex("(?i)\\((official|lyric|audio|video|remastered|hd|hq)[^)]*\\)")
+        private val BRACKET_TAG_REGEX = Regex("(?i)\\[(official|lyric|audio|video|remastered|hd|hq)[^]]*]")
+        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
     }
 }

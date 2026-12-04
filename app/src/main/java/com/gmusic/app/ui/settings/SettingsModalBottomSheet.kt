@@ -86,6 +86,10 @@ fun SettingsModalBottomSheet(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val support by viewModel.effectsSupport.collectAsStateWithLifecycle()
     val cacheSizeMb by viewModel.cacheSizeMb.collectAsStateWithLifecycle()
+    val playbackCacheSizeMb by viewModel.playbackCacheSizeMb.collectAsStateWithLifecycle()
+    val downloadCacheSizeMb by viewModel.downloadCacheSizeMb.collectAsStateWithLifecycle()
+    val ramQueueSizeMb by viewModel.ramQueueSizeMb.collectAsStateWithLifecycle()
+    val ramQueueTrackCount by viewModel.ramQueueTrackCount.collectAsStateWithLifecycle()
     val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
     val accountAvatarFromVm by viewModel.accountAvatarUrl.collectAsStateWithLifecycle()
     val accountName by viewModel.accountName.collectAsStateWithLifecycle()
@@ -223,7 +227,13 @@ fun SettingsModalBottomSheet(
                                 onBandDbChange = viewModel::setEqBandDb
                             )
                             SettingsSubSection.CACHE -> CacheSection(
-                                cacheSizeMb = cacheSizeMb,
+                                playbackCacheSizeMb = playbackCacheSizeMb,
+                                downloadCacheSizeMb = downloadCacheSizeMb,
+                                ramQueueSizeMb = ramQueueSizeMb,
+                                ramQueueTrackCount = ramQueueTrackCount,
+                                queuePreCacheCount = settings.queuePreCacheCount,
+                                onSelectQueuePreCacheCount = viewModel::setQueuePreCacheCount,
+                                onRefreshCacheSize = viewModel::refreshCacheSize,
                                 onClearAudioCache = viewModel::clearAudioCache,
                                 onDeleteAllDownloads = viewModel::deleteAllDownloads
                             )

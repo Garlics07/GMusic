@@ -4,18 +4,22 @@ import com.gmusic.app.domain.model.Track
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 object InnerTubeTrackParsers {
 
     val ALLOWED_AUDIO_ITAGS = setOf(251, 250, 249, 140, 139)
 
+    private val YEAR_REGEX = Regex("\\d{4}")
+
     private val TYPE_PREFIX_TOKENS = setOf(
         "brano", "song", "singolo", "single", "ep", "album", "video"
     )
+
+    private fun JsonElement?.asObj(): JsonObject? = this as? JsonObject
+    private fun JsonElement?.asArr(): JsonArray? = this as? JsonArray
+    private fun JsonElement?.asPrim(): JsonPrimitive? = this as? JsonPrimitive
 
     fun isAudiobookOrPodcast(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
@@ -32,20 +36,36 @@ object InnerTubeTrackParsers {
             lower.contains("racconti audio")
     }
 
-    fun formatPriority(itag: Int, mimeType: String): Int = when {
-        itag == 251 -> 100
-        itag == 250 -> 90
-        itag == 140 -> 80
-        itag == 249 -> 70
-        mimeType.contains("opus", ignoreCase = true) -> 60
-        mimeType.contains("mp4a", ignoreCase = true) -> 50
-        else -> 10
-    }
+    fun formatPriority(itag: Int, mimeType: String, highQuality: Boolean = true): Int =
+        if (highQuality) {
+            when {
+                itag == 251 -> 100
+                itag == 250 -> 90
+                itag == 140 -> 80
+                itag == 249 -> 70
+                itag == 139 -> 65
+                mimeType.contains("opus", ignoreCase = true) -> 60
+                mimeType.contains("mp4a", ignoreCase = true) -> 50
+                else -> 10
+            }
+        } else {
+            // Modalità risparmio dati: preferisce Opus/AAC a bitrate compatto (~48-70 kbps)
+            when {
+                itag == 250 -> 100
+                itag == 249 -> 95
+                itag == 139 -> 85
+                itag == 140 -> 70
+                itag == 251 -> 60
+                mimeType.contains("opus", ignoreCase = true) -> 55
+                mimeType.contains("mp4a", ignoreCase = true) -> 45
+                else -> 10
+            }
+        }
 
     fun collectPlaylistPanelVideoRenderers(element: JsonElement, out: MutableList<Track>) {
         when (element) {
             is JsonObject -> {
-                val renderer = element["playlistPanelVideoRenderer"]?.jsonObject
+                val renderer = element["playlistPanelVideoRenderer"].asObj()
                 if (renderer != null) {
                     val videoType = extractMusicVideoType(renderer)
                     if (videoType != null &&
@@ -54,24 +74,24 @@ object InnerTubeTrackParsers {
                     ) {
                         return
                     }
-                    val videoId = renderer["videoId"]?.jsonPrimitive?.contentOrNull ?: return
-                    val title = renderer["title"]?.jsonObject?.get("runs")?.jsonArray
-                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                    val videoId = renderer["videoId"].asPrim()?.contentOrNull ?: return
+                    val title = renderer["title"].asObj()?.get("runs").asArr()
+                        ?.firstOrNull().asObj()?.get("text").asPrim()?.contentOrNull
                         ?: return
 
-                    val artistRuns = renderer["longBylineText"]?.jsonObject?.get("runs")?.jsonArray
-                        ?: renderer["shortBylineText"]?.jsonObject?.get("runs")?.jsonArray
+                    val artistRuns = renderer["longBylineText"].asObj()?.get("runs").asArr()
+                        ?: renderer["shortBylineText"].asObj()?.get("runs").asArr()
 
                     val (artistName, artistId, albumInfo) = parseBylineRuns(artistRuns)
                     if (isAudiobookOrPodcast(title) || isAudiobookOrPodcast(artistName)) {
                         return
                     }
 
-                    val lengthText = renderer["lengthText"]?.jsonObject?.get("runs")?.jsonArray
-                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                    val lengthText = renderer["lengthText"].asObj()?.get("runs").asArr()
+                        ?.firstOrNull().asObj()?.get("text").asPrim()?.contentOrNull
                     val durationSec = lengthText?.let { parseDurationText(it) } ?: 0L
-                    val thumb = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
-                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                    val thumb = renderer["thumbnail"].asObj()?.get("thumbnails").asArr()
+                        ?.lastOrNull().asObj()?.get("url").asPrim()?.contentOrNull
                         ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
                     out.add(
@@ -100,29 +120,29 @@ object InnerTubeTrackParsers {
     fun collectTwoRowItemTracks(element: JsonElement, out: MutableList<Track>) {
         when (element) {
             is JsonObject -> {
-                val renderer = element["musicTwoRowItemRenderer"]?.jsonObject
+                val renderer = element["musicTwoRowItemRenderer"].asObj()
                 if (renderer != null) {
                     val videoType = extractMusicVideoType(renderer)
                     if (videoType == "MUSIC_VIDEO_TYPE_OMV" || videoType == "MUSIC_VIDEO_TYPE_UGC") {
                         return
                     }
-                    val videoId = renderer["navigationEndpoint"]?.jsonObject
-                        ?.get("watchEndpoint")?.jsonObject
-                        ?.get("videoId")?.jsonPrimitive?.contentOrNull
+                    val videoId = renderer["navigationEndpoint"].asObj()
+                        ?.get("watchEndpoint").asObj()
+                        ?.get("videoId").asPrim()?.contentOrNull
                     if (!videoId.isNullOrBlank()) {
-                        val title = renderer["title"]?.jsonObject?.get("runs")?.jsonArray
-                            ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                        val title = renderer["title"].asObj()?.get("runs").asArr()
+                            ?.firstOrNull().asObj()?.get("text").asPrim()?.contentOrNull
                             ?: return
-                        val subtitleRuns = renderer["subtitle"]?.jsonObject?.get("runs")?.jsonArray
+                        val subtitleRuns = renderer["subtitle"].asObj()?.get("runs").asArr()
                         val (artistName, artistId, albumInfo) = parseTwoRowSubtitle(subtitleRuns)
                         if (isAudiobookOrPodcast(title) || isAudiobookOrPodcast(artistName)) {
                             return
                         }
-                        val thumb = renderer["thumbnailRenderer"]?.jsonObject
-                            ?.get("musicThumbnailRenderer")?.jsonObject
-                            ?.get("thumbnail")?.jsonObject
-                            ?.get("thumbnails")?.jsonArray
-                            ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                        val thumb = renderer["thumbnailRenderer"].asObj()
+                            ?.get("musicThumbnailRenderer").asObj()
+                            ?.get("thumbnail").asObj()
+                            ?.get("thumbnails").asArr()
+                            ?.lastOrNull().asObj()?.get("url").asPrim()?.contentOrNull
                             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
                         out.add(
                             Track(
@@ -154,7 +174,7 @@ object InnerTubeTrackParsers {
     ) {
         when (element) {
             is JsonObject -> {
-                val renderer = element["musicResponsiveListItemRenderer"]?.jsonObject
+                val renderer = element["musicResponsiveListItemRenderer"].asObj()
                 if (renderer != null) {
                     parseTrackFromRenderer(renderer, onlyAudioSongs)?.let { out.add(it) }
                 } else {
@@ -181,49 +201,49 @@ object InnerTubeTrackParsers {
         }
 
         val videoId = renderer["playlistItemData"]
-            ?.jsonObject
+            .asObj()
             ?.get("videoId")
-            ?.jsonPrimitive
+            .asPrim()
             ?.contentOrNull
             ?: findWatchVideoId(renderer)
             ?: return null
 
-        val flexColumns = renderer["flexColumns"]?.jsonArray ?: return null
+        val flexColumns = renderer["flexColumns"].asArr() ?: return null
         val title = flexColumns.getOrNull(0)
-            ?.jsonObject
+            .asObj()
             ?.get("musicResponsiveListItemFlexColumnRenderer")
-            ?.jsonObject
+            .asObj()
             ?.get("text")
-            ?.jsonObject
+            .asObj()
             ?.get("runs")
-            ?.jsonArray
+            .asArr()
             ?.firstOrNull()
-            ?.jsonObject
+            .asObj()
             ?.get("text")
-            ?.jsonPrimitive
+            .asPrim()
             ?.contentOrNull
             ?: return null
 
         val allSecondaryRuns = mutableListOf<JsonObject>()
         for (i in 1 until flexColumns.size) {
             val colRuns = flexColumns.getOrNull(i)
-                ?.jsonObject
+                .asObj()
                 ?.get("musicResponsiveListItemFlexColumnRenderer")
-                ?.jsonObject
+                .asObj()
                 ?.get("text")
-                ?.jsonObject
+                .asObj()
                 ?.get("runs")
-                ?.jsonArray
-            colRuns?.forEach { rEl -> allSecondaryRuns.add(rEl.jsonObject) }
+                .asArr()
+            colRuns?.forEach { rEl -> rEl.asObj()?.let { allSecondaryRuns.add(it) } }
         }
 
-        val firstRunText = allSecondaryRuns.firstOrNull()?.get("text")?.jsonPrimitive?.contentOrNull
+        val firstRunText = allSecondaryRuns.firstOrNull()?.get("text").asPrim()?.contentOrNull
         if (onlyAudioSongs && firstRunText != null && firstRunText.equals("Video", ignoreCase = true)) {
             return null
         }
 
         val meaningfulRuns = allSecondaryRuns.filter { rObj ->
-            val txt = rObj["text"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+            val txt = rObj["text"].asPrim()?.contentOrNull?.trim() ?: ""
             txt.isNotEmpty() &&
                 txt != "•" &&
                 !txt.equals("Brano", ignoreCase = true) &&
@@ -236,7 +256,7 @@ object InnerTubeTrackParsers {
             val browseId = extractBrowseId(rObj)
             if (browseId != null && (browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_"))) {
                 albumId = browseId
-                albumTitle = rObj["text"]?.jsonPrimitive?.contentOrNull
+                albumTitle = rObj["text"].asPrim()?.contentOrNull
             }
         }
 
@@ -245,7 +265,7 @@ object InnerTubeTrackParsers {
             browseId != null && (browseId.startsWith("UC") || browseId.startsWith("MPLAUC"))
         } ?: meaningfulRuns.firstOrNull { rObj ->
             val browseId = extractBrowseId(rObj)
-            val txt = rObj["text"]?.jsonPrimitive?.contentOrNull ?: ""
+            val txt = rObj["text"].asPrim()?.contentOrNull ?: ""
             browseId == null &&
                 !txt.contains(":") &&
                 !txt.endsWith("visualizzazioni", ignoreCase = true) &&
@@ -253,41 +273,41 @@ object InnerTubeTrackParsers {
                 !txt.endsWith("riproduzioni", ignoreCase = true)
         } ?: meaningfulRuns.firstOrNull()
 
-        val artistName = (artistRunObj?.get("text")?.jsonPrimitive?.contentOrNull ?: "Artista")
+        val artistName = (artistRunObj?.get("text").asPrim()?.contentOrNull ?: "Artista")
             .removeSuffix(" - Topic")
             .trim()
 
         val artistId = artistRunObj?.let { extractBrowseId(it)?.removePrefix("MPLA") }
 
         var durationSec = 0L
-        meaningfulRuns.lastOrNull()?.get("text")?.jsonPrimitive?.contentOrNull?.let { lastText ->
+        meaningfulRuns.lastOrNull()?.get("text").asPrim()?.contentOrNull?.let { lastText ->
             if (lastText.contains(":")) {
                 durationSec = parseDurationText(lastText)
             }
         }
         if (durationSec == 0L) {
-            val fixedCols = renderer["fixedColumns"]?.jsonArray
-            val fixedText = fixedCols?.firstOrNull()?.jsonObject
-                ?.get("musicResponsiveListItemFixedColumnRenderer")?.jsonObject
-                ?.get("text")?.jsonObject?.get("runs")?.jsonArray
-                ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+            val fixedCols = renderer["fixedColumns"].asArr()
+            val fixedText = fixedCols?.firstOrNull().asObj()
+                ?.get("musicResponsiveListItemFixedColumnRenderer").asObj()
+                ?.get("text").asObj()?.get("runs").asArr()
+                ?.firstOrNull().asObj()?.get("text").asPrim()?.contentOrNull
             if (fixedText != null && fixedText.contains(":")) {
                 durationSec = parseDurationText(fixedText)
             }
         }
 
         val rawThumb = renderer["thumbnail"]
-            ?.jsonObject
+            .asObj()
             ?.get("musicThumbnailRenderer")
-            ?.jsonObject
+            .asObj()
             ?.get("thumbnail")
-            ?.jsonObject
+            .asObj()
             ?.get("thumbnails")
-            ?.jsonArray
+            .asArr()
             ?.lastOrNull()
-            ?.jsonObject
+            .asObj()
             ?.get("url")
-            ?.jsonPrimitive
+            .asPrim()
             ?.contentOrNull
             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
@@ -320,8 +340,8 @@ object InnerTubeTrackParsers {
         var reachedSeparator = false
 
         for (rEl in runs) {
-            val rObj = rEl.jsonObject
-            val text = rObj["text"]?.jsonPrimitive?.contentOrNull ?: continue
+            val rObj = rEl.asObj() ?: continue
+            val text = rObj["text"].asPrim()?.contentOrNull ?: continue
             val browseId = extractBrowseId(rObj)
 
             if (browseId != null && (browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_"))) {
@@ -351,7 +371,7 @@ object InnerTubeTrackParsers {
             .removeSuffix(" - Topic")
             .trim()
             .ifBlank {
-                runs.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                runs.firstOrNull().asObj()?.get("text").asPrim()?.contentOrNull
                     ?.removeSuffix(" - Topic")?.trim() ?: "Artista"
             }
 
@@ -370,8 +390,8 @@ object InnerTubeTrackParsers {
         val fullTextBuilder = StringBuilder()
 
         for (rEl in runs) {
-            val rObj = rEl.jsonObject
-            val text = rObj["text"]?.jsonPrimitive?.contentOrNull ?: continue
+            val rObj = rEl.asObj() ?: continue
+            val text = rObj["text"].asPrim()?.contentOrNull ?: continue
             val browseId = extractBrowseId(rObj)
             if (artistId == null && browseId != null && (browseId.startsWith("UC") || browseId.startsWith("MPLAUC"))) {
                 artistId = browseId.removePrefix("MPLA")
@@ -388,7 +408,7 @@ object InnerTubeTrackParsers {
             .filter { it.isNotEmpty() }
             .dropWhile { it.lowercase() in TYPE_PREFIX_TOKENS }
             .filterNot { part ->
-                part.matches(Regex("\\d{4}")) ||
+                YEAR_REGEX.matches(part) ||
                     part.contains(":") ||
                     part.endsWith("visualizzazioni", ignoreCase = true) ||
                     part.endsWith("views", ignoreCase = true) ||
@@ -405,15 +425,16 @@ object InnerTubeTrackParsers {
     }
 
     private fun extractBrowseId(runObj: JsonObject): String? =
-        runObj["navigationEndpoint"]?.jsonObject
-            ?.get("browseEndpoint")?.jsonObject
-            ?.get("browseId")?.jsonPrimitive?.contentOrNull
+        runObj["navigationEndpoint"].asObj()
+            ?.get("browseEndpoint").asObj()
+            ?.get("browseId").asPrim()?.contentOrNull
 
     private fun extractMusicVideoType(element: JsonElement): String? {
         when (element) {
             is JsonObject -> {
-                element["musicVideoType"]?.jsonPrimitive?.contentOrNull?.let { return it }
-                for ((_, child) in element) {
+                element["musicVideoType"].asPrim()?.contentOrNull?.let { return it }
+                for ((key, child) in element) {
+                    if (key == "menu") continue
                     extractMusicVideoType(child)?.let { return it }
                 }
             }
@@ -430,8 +451,9 @@ object InnerTubeTrackParsers {
     private fun findWatchVideoId(element: JsonElement): String? {
         when (element) {
             is JsonObject -> {
-                element["watchEndpoint"]?.jsonObject?.get("videoId")?.jsonPrimitive?.contentOrNull?.let { return it }
-                for ((_, child) in element) {
+                element["watchEndpoint"].asObj()?.get("videoId").asPrim()?.contentOrNull?.let { return it }
+                for ((key, child) in element) {
+                    if (key == "menu") continue
                     findWatchVideoId(child)?.let { return it }
                 }
             }

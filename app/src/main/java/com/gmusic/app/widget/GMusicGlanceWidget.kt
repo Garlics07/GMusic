@@ -1,7 +1,9 @@
 package com.gmusic.app.widget
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
@@ -47,9 +49,21 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
 import com.gmusic.app.MainActivity
 import com.gmusic.app.R
 import com.gmusic.app.domain.model.Track
+import com.gmusic.app.playback.service.GMusicMediaLibraryService
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 object GMusicWidgetStateKeys {
     val TITLE = stringPreferencesKey("widget_title")
@@ -245,6 +259,17 @@ class GMusicGlanceWidget : GlanceAppWidget() {
         private val SMALL_4X1 = DpSize(250.dp, 64.dp)
         private val MEDIUM_4X2 = DpSize(250.dp, 128.dp)
 
+        private data class WidgetSnapshot(
+            val title: String?,
+            val artist: String?,
+            val isPlaying: Boolean,
+            val isLiked: Boolean,
+            val widgetCount: Int
+        )
+
+        @Volatile
+        private var lastPushedSnapshot: WidgetSnapshot? = null
+
         suspend fun updateAllWidgets(
             context: Context,
             track: Track?,
@@ -253,6 +278,20 @@ class GMusicGlanceWidget : GlanceAppWidget() {
             try {
                 val manager = GlanceAppWidgetManager(context)
                 val glanceIds = manager.getGlanceIds(GMusicGlanceWidget::class.java)
+                if (glanceIds.isEmpty()) {
+                    lastPushedSnapshot = null
+                    return
+                }
+
+                val snapshot = WidgetSnapshot(
+                    title = track?.title,
+                    artist = track?.artistName,
+                    isPlaying = if (track == null) false else isPlaying,
+                    isLiked = track?.isLiked ?: false,
+                    widgetCount = glanceIds.size
+                )
+                if (snapshot == lastPushedSnapshot) return
+
                 val widget = GMusicGlanceWidget()
                 for (glanceId in glanceIds) {
                     updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
@@ -272,6 +311,9 @@ class GMusicGlanceWidget : GlanceAppWidget() {
                     }
                     widget.update(context, glanceId)
                 }
+                lastPushedSnapshot = snapshot
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -285,6 +327,81 @@ class WidgetCommandActionCallback : ActionCallback {
         parameters: ActionParameters
     ) {
         val cmd = parameters[KEY_CMD] ?: return
+        val appContext = context.applicationContext
+        val sessionToken = SessionToken(
+            appContext,
+            ComponentName(appContext, GMusicMediaLibraryService::class.java)
+        )
+        var controllerFuture: ListenableFuture<MediaController>? = null
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                controllerFuture = MediaController.Builder(appContext, sessionToken).buildAsync()
+                val controller = withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
+                    controllerFuture!!.await()
+                }
+                if (controller == null) {
+                    sendFallbackBroadcast(appContext, cmd)
+                    return@withContext
+                }
+
+                when (cmd) {
+                    CMD_TOGGLE -> {
+                        if (controller.isPlaying) {
+                            controller.pause()
+                        } else {
+                            if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) {
+                                controller.prepare()
+                            }
+                            controller.play()
+                        }
+                    }
+                    CMD_NEXT -> {
+                        if (controller.hasNextMediaItem()) {
+                            controller.seekToNextMediaItem()
+                            if (controller.playbackState == Player.STATE_IDLE) {
+                                controller.prepare()
+                            }
+                            controller.play()
+                        }
+                    }
+                    CMD_PREV -> {
+                        if (controller.hasPreviousMediaItem()) {
+                            controller.seekToPreviousMediaItem()
+                        } else {
+                            controller.seekTo(0L)
+                        }
+                        if (controller.mediaItemCount > 0) {
+                            if (controller.playbackState == Player.STATE_IDLE) {
+                                controller.prepare()
+                            }
+                            controller.play()
+                        }
+                    }
+                    CMD_LIKE -> {
+                        val resultFuture = controller.sendCustomCommand(
+                            SessionCommand(GMusicMediaLibraryService.ACTION_TOGGLE_LIKE, Bundle.EMPTY),
+                            Bundle.EMPTY
+                        )
+                        withTimeoutOrNull(CONTROLLER_TIMEOUT_MS) {
+                            resultFuture.await()
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            sendFallbackBroadcast(appContext, cmd)
+        } finally {
+            controllerFuture?.let { future ->
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    MediaController.releaseFuture(future)
+                }
+            }
+        }
+    }
+
+    private fun sendFallbackBroadcast(context: Context, cmd: String) {
         val intent = Intent(ACTION_WIDGET_MEDIA_COMMAND).apply {
             setPackage(context.packageName)
             putExtra(EXTRA_WIDGET_COMMAND, cmd)
@@ -293,6 +410,7 @@ class WidgetCommandActionCallback : ActionCallback {
     }
 
     companion object {
+        private const val CONTROLLER_TIMEOUT_MS = 3_000L
         const val ACTION_WIDGET_MEDIA_COMMAND = "com.gmusic.app.ACTION_WIDGET_MEDIA_COMMAND"
         const val EXTRA_WIDGET_COMMAND = "extra_widget_command"
         val KEY_CMD = ActionParameters.Key<String>("widget_cmd")

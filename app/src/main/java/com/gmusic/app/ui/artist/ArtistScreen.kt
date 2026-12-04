@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -93,8 +93,11 @@ class ArtistViewModel @Inject constructor(
 
     private var loadDetailJob: Job? = null
     private var observeSavedJob: Job? = null
+    private var loadedArtistId: String? = null
 
     fun loadArtist(artistId: String, nameHint: String) {
+        if (loadedArtistId == artistId && _detail.value != null) return
+        loadedArtistId = artistId
         loadDetailJob?.cancel()
         loadDetailJob = viewModelScope.launch {
             try {
@@ -291,7 +294,10 @@ fun ArtistScreen(
                     )
                 }
 
-                items(songsToPlay, key = { it.id }) { track ->
+                itemsIndexed(
+                    items = songsToPlay,
+                    key = { index, track -> "${track.id}_$index" }
+                ) { _, track ->
                     TrackRowWithMenu(
                         track = track,
                         onPlay = { onPlayTrack(track, songsToPlay) },
@@ -315,7 +321,10 @@ fun ArtistScreen(
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(current.albums, key = { it.id }) { album ->
+                        itemsIndexed(
+                            items = current.albums,
+                            key = { index, album -> "alb_${album.id}_$index" }
+                        ) { _, album ->
                             Column(
                                 modifier = Modifier
                                     .width(140.dp)
@@ -323,7 +332,7 @@ fun ArtistScreen(
                                     .clickable { onNavigateToAlbum(album.id, album.title) }
                             ) {
                                 AsyncImage(
-                                    model = album.hdArtworkUrl,
+                                    model = toMediumArtworkUrl(album.thumbnailUrl),
                                     contentDescription = album.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -355,7 +364,10 @@ fun ArtistScreen(
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(current.singles, key = { "single_${it.id}" }) { single ->
+                        itemsIndexed(
+                            items = current.singles,
+                            key = { index, single -> "single_${single.id}_$index" }
+                        ) { _, single ->
                             Column(
                                 modifier = Modifier
                                     .width(132.dp)
@@ -372,7 +384,7 @@ fun ArtistScreen(
                                     }
                             ) {
                                 AsyncImage(
-                                    model = single.hdArtworkUrl,
+                                    model = toMediumArtworkUrl(single.thumbnailUrl),
                                     contentDescription = single.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -404,7 +416,10 @@ fun ArtistScreen(
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(current.similarArtists, key = { "sim_${it.id}" }) { sim ->
+                        itemsIndexed(
+                            items = current.similarArtists,
+                            key = { index, sim -> "sim_${sim.id}_$index" }
+                        ) { _, sim ->
                             Column(
                                 modifier = Modifier
                                     .width(110.dp)
@@ -434,4 +449,15 @@ fun ArtistScreen(
             }
         }
     }
+}
+
+private val MediumWidthRegex = Regex("=w\\d+-h\\d+[^&]*")
+private val MediumSizeRegex = Regex("=s\\d+[^&]*")
+
+private fun toMediumArtworkUrl(raw: String): String = when {
+    raw.contains("=w") -> raw.replace(MediumWidthRegex, "=w400-h400-l90-rj")
+    raw.contains("=s") -> raw.replace(MediumSizeRegex, "=w400-h400-l90-rj")
+    raw.contains("/default.jpg") -> raw.replace("/default.jpg", "/hqdefault.jpg")
+    raw.contains("/mqdefault.jpg") -> raw.replace("/mqdefault.jpg", "/hqdefault.jpg")
+    else -> raw
 }

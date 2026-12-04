@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -54,23 +57,15 @@ class PlayerViewModel @Inject constructor(
     val activeDownloads: StateFlow<Map<String, Float>> = offlineDownloadController.downloadProgress
 
     private var likeObserverJob: Job? = null
+    private var observedLikeTrackId: String? = null
     private var lyricsAndPaletteJob: Job? = null
-    private var mixLoadJob: Job? = null
+    private var activePlayResolutionJob: Job? = null
     private var lastProcessedTrackId: String? = null
+    private var isDismissed: Boolean = false
 
     private val controllerBridge = PlayerControllerBridge(
         context = context,
-        onControllerSnapshot = ::applyControllerSnapshot,
-        onNeedRestoredQueueFallback = { _ ->
-            val state = _uiState.value
-            val progress = _progressState.value
-            prepareRestoredQueueInController(
-                queue = state.queue,
-                index = state.currentQueueIndex,
-                positionMs = progress.currentPositionMs,
-                isPlaylistContext = state.isPlaylistContext
-            )
-        }
+        onControllerSnapshot = ::applyControllerSnapshot
     )
 
     init {
@@ -79,26 +74,16 @@ class PlayerViewModel @Inject constructor(
         startProgressTicker()
     }
 
-    private fun prepareRestoredQueueInController(
-        queue: List<Track>,
-        index: Int,
-        positionMs: Long,
-        isPlaylistContext: Boolean
-    ): Boolean = controllerBridge.prepareRestoredQueueIfEmpty(
-        queue = queue,
-        index = index,
-        positionMs = positionMs,
-        isPlaylistContext = isPlaylistContext
-    )
-
     private fun restoreSavedStateFromSettings() {
         viewModelScope.launch {
             val restored = statePersistence.restoreSavedState() ?: return@launch
-            if (_uiState.value.currentTrack != null) return@launch
+            if (isDismissed || _uiState.value.currentTrack != null) return@launch
             val track = restored.queue[restored.index]
             val initialDurationMs = (track.durationSeconds * 1000L).coerceAtLeast(0L)
+            var applied = false
             _uiState.update { state ->
-                if (state.currentTrack == null) {
+                if (!isDismissed && state.currentTrack == null) {
+                    applied = true
                     state.copy(
                         currentTrack = track,
                         queue = restored.queue,
@@ -107,6 +92,7 @@ class PlayerViewModel @Inject constructor(
                     )
                 } else state
             }
+            if (!applied) return@launch
             _progressState.update {
                 PlaybackProgressState(
                     currentPositionMs = restored.positionMs,
@@ -118,29 +104,14 @@ class PlayerViewModel @Inject constructor(
                 lastProcessedTrackId = track.id
                 loadLyricsAndPalette(track)
             }
-            prepareRestoredQueueInController(
-                queue = restored.queue,
-                index = restored.index,
-                positionMs = restored.positionMs,
-                isPlaylistContext = restored.isPlaylistContext
-            )
-        }
-    }
-
-    private fun persistStateToSettings(
-        queue: List<Track>,
-        index: Int,
-        positionMs: Long,
-        isPlaylistContext: Boolean = _uiState.value.isPlaylistContext
-    ) {
-        if (queue.isEmpty()) return
-        viewModelScope.launch {
-            statePersistence.saveState(queue, index, positionMs, isPlaylistContext)
         }
     }
 
     private fun applyControllerSnapshot(snapshot: ControllerSnapshot) {
         val track = snapshot.currentTrack
+        if (track != null) {
+            isDismissed = false
+        }
         _uiState.update { old ->
             old.copy(
                 currentTrack = track?.copy(
@@ -168,6 +139,7 @@ class PlayerViewModel @Inject constructor(
             }
         } else {
             likeObserverJob?.cancel()
+            observedLikeTrackId = null
             lyricsAndPaletteJob?.cancel()
             lastProcessedTrackId = null
         }
@@ -193,6 +165,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun observeTrackLikeState(trackId: String) {
+        if (observedLikeTrackId == trackId) return
+        observedLikeTrackId = trackId
         likeObserverJob?.cancel()
         likeObserverJob = viewModelScope.launch {
             val cur = _uiState.value.currentTrack
@@ -236,36 +210,40 @@ class PlayerViewModel @Inject constructor(
 
     private fun startProgressTicker() {
         viewModelScope.launch {
-            var tickCount = 0
-            while (isActive) {
-                val polled = controllerBridge.pollProgressIfPlaying()
-                if (polled != null) {
-                    val (pos, rawDur) = polled
-                    val dur = if (rawDur > 0L) rawDur else _progressState.value.durationMs
-                    _progressState.value = PlaybackProgressState(
-                        currentPositionMs = pos,
-                        durationMs = dur.coerceAtLeast(0L)
-                    )
-                    tickCount++
-                    if (tickCount % 16 == 0) {
-                        val state = _uiState.value
-                        persistStateToSettings(state.queue, state.currentQueueIndex, pos, state.isPlaylistContext)
+            combine(
+                uiState.map { it.isPlaying }.distinctUntilChanged(),
+                _progressState.subscriptionCount.map { it > 0 }.distinctUntilChanged()
+            ) { isPlaying, hasSubscribers ->
+                isPlaying && hasSubscribers
+            }
+                .distinctUntilChanged()
+                .collectLatest { shouldTick ->
+                    if (!shouldTick) return@collectLatest
+                    while (isActive) {
+                        val polled = controllerBridge.pollProgressIfPlaying()
+                        if (polled != null) {
+                            val (pos, rawDur) = polled
+                            val dur = if (rawDur > 0L) rawDur else _progressState.value.durationMs
+                            _progressState.value = PlaybackProgressState(
+                                currentPositionMs = pos,
+                                durationMs = dur.coerceAtLeast(0L)
+                            )
+                        }
+                        delay(300L)
                     }
                 }
-                delay(300L)
-            }
         }
     }
 
     fun playTrackFromSearch(track: Track) {
-        mixLoadJob?.cancel()
-        persistStateToSettings(listOf(track), 0, 0L, isPlaylistContext = false)
+        activePlayResolutionJob?.cancel()
+        isDismissed = false
         controllerBridge.playTrackFromSearch(track)
     }
 
     fun playMix(item: HomeShelfItem) {
         if (item.tracks.isNotEmpty()) {
-            mixLoadJob?.cancel()
+            activePlayResolutionJob?.cancel()
             playTrack(
                 track = item.tracks.first(),
                 queueContext = item.tracks,
@@ -274,8 +252,8 @@ class PlayerViewModel @Inject constructor(
             return
         }
         if (item.id.isBlank()) return
-        mixLoadJob?.cancel()
-        mixLoadJob = viewModelScope.launch {
+        activePlayResolutionJob?.cancel()
+        activePlayResolutionJob = viewModelScope.launch {
             val detail = withContext(Dispatchers.IO) {
                 try {
                     musicRepository.fetchAlbumOrPlaylistDetail(item.id, item.title)
@@ -285,9 +263,13 @@ class PlayerViewModel @Inject constructor(
             }
             val tracks = detail?.tracks.orEmpty()
             if (tracks.isNotEmpty()) {
-                playTrack(
+                isDismissed = false
+                controllerBridge.playTrack(
                     track = tracks.first(),
                     queueContext = tracks,
+                    isArtistPlayback = false,
+                    artistName = null,
+                    artistId = null,
                     isPlaylistContext = true
                 )
             }
@@ -295,12 +277,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun playFromSearchQuery(query: String) {
-        viewModelScope.launch {
+        activePlayResolutionJob?.cancel()
+        activePlayResolutionJob = viewModelScope.launch {
             val direct = withContext(Dispatchers.IO) {
                 musicRepository.searchSongs(query)
             }
             if (direct.isNotEmpty()) {
-                playTrackFromSearch(direct.first())
+                isDismissed = false
+                controllerBridge.playTrackFromSearch(direct.first())
                 return@launch
             }
             val full = withContext(Dispatchers.IO) {
@@ -312,7 +296,8 @@ class PlayerViewModel @Inject constructor(
                     musicRepository.fetchArtistDetail(art.id, art.name).popularTracks
                 }
                 if (artistTracks.isNotEmpty()) {
-                    playTrack(
+                    isDismissed = false
+                    controllerBridge.playTrack(
                         track = artistTracks.first(),
                         queueContext = artistTracks,
                         isArtistPlayback = true,
@@ -324,13 +309,15 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             if (full.songs.isNotEmpty()) {
-                playTrackFromSearch(full.songs.first())
+                isDismissed = false
+                controllerBridge.playTrackFromSearch(full.songs.first())
             }
         }
     }
 
     fun playFromVideoId(videoId: String) {
-        viewModelScope.launch {
+        activePlayResolutionJob?.cancel()
+        activePlayResolutionJob = viewModelScope.launch {
             val initialTrack = withContext(Dispatchers.IO) {
                 musicRepository.resolveTrackById(videoId)
             } ?: Track(
@@ -339,33 +326,33 @@ class PlayerViewModel @Inject constructor(
                 artistName = "...",
                 thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             )
-            playTrack(initialTrack, isPlaylistContext = false)
+            isDismissed = false
+            controllerBridge.playTrack(
+                track = initialTrack,
+                queueContext = listOf(initialTrack),
+                isArtistPlayback = false,
+                artistName = null,
+                artistId = null,
+                isPlaylistContext = false
+            )
             _uiState.update { it.copy(isFullScreenPlayerOpen = true) }
-
-            if (initialTrack.title == "YouTube Music" || initialTrack.artistName == "...") {
-                val resolved = withContext(Dispatchers.IO) {
-                    musicRepository.resolveTrackById(videoId)
-                }
-                if (resolved != null) {
-                    _uiState.update { current ->
-                        if (current.currentTrack?.id == videoId) {
-                            current.copy(currentTrack = resolved)
-                        } else current
-                    }
-                }
-            }
         }
     }
 
     fun playFromPlaylistId(playlistId: String) {
-        viewModelScope.launch {
+        activePlayResolutionJob?.cancel()
+        activePlayResolutionJob = viewModelScope.launch {
             val detail = withContext(Dispatchers.IO) {
                 musicRepository.fetchAlbumOrPlaylistDetail(playlistId, "Playlist")
             }
             if (detail.tracks.isNotEmpty()) {
-                playTrack(
+                isDismissed = false
+                controllerBridge.playTrack(
                     track = detail.tracks.first(),
                     queueContext = detail.tracks,
+                    isArtistPlayback = false,
+                    artistName = null,
+                    artistId = null,
                     isPlaylistContext = true
                 )
                 _uiState.update { it.copy(isFullScreenPlayerOpen = true) }
@@ -381,9 +368,9 @@ class PlayerViewModel @Inject constructor(
         artistId: String? = null,
         isPlaylistContext: Boolean = false
     ) {
+        activePlayResolutionJob?.cancel()
+        isDismissed = false
         val items = queueContext.ifEmpty { listOf(track) }
-        val startIndex = items.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        persistStateToSettings(items, startIndex, 0L, isPlaylistContext = isPlaylistContext)
         controllerBridge.playTrack(
             track = track,
             queueContext = items,
@@ -394,13 +381,28 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
-    fun playQueueIndex(index: Int) = controllerBridge.playQueueIndex(index)
+    fun playQueueIndex(index: Int) {
+        isDismissed = false
+        controllerBridge.playQueueIndex(index)
+    }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) = controllerBridge.moveQueueItem(fromIndex, toIndex)
 
     fun removeQueueItem(index: Int) = controllerBridge.removeQueueItem(index)
 
-    fun togglePlayPause() = controllerBridge.togglePlayPause()
+    fun togglePlayPause() {
+        val state = _uiState.value
+        val track = state.currentTrack
+        if (!controllerBridge.hasMediaItems() && track != null) {
+            playTrack(
+                track = track,
+                queueContext = state.queue.ifEmpty { listOf(track) },
+                isPlaylistContext = state.isPlaylistContext
+            )
+            return
+        }
+        controllerBridge.togglePlayPause()
+    }
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
@@ -413,6 +415,12 @@ class PlayerViewModel @Inject constructor(
     fun skipPrevious() = controllerBridge.skipPrevious()
 
     fun stopAndDismiss() {
+        isDismissed = true
+        activePlayResolutionJob?.cancel()
+        likeObserverJob?.cancel()
+        observedLikeTrackId = null
+        lyricsAndPaletteJob?.cancel()
+        lastProcessedTrackId = null
         _uiState.update {
             it.copy(
                 currentTrack = null,

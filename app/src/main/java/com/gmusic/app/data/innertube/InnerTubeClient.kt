@@ -4,7 +4,6 @@ import com.gmusic.app.domain.model.AlbumDetail
 import com.gmusic.app.domain.model.AlbumSummary
 import com.gmusic.app.domain.model.ArtistDetail
 import com.gmusic.app.domain.model.ArtistSummary
-import com.gmusic.app.domain.model.HomeShelfItem
 import com.gmusic.app.domain.model.PlaylistSummary
 import com.gmusic.app.domain.model.Track
 import javax.inject.Inject
@@ -23,8 +22,8 @@ class InnerTubeClient @Inject constructor(
 ) {
     suspend fun resolveAudioStream(
         videoId: String,
-        requireAuthenticated: Boolean = false
-    ): ResolvedAudioFormat? = streamResolver.resolveAudioStream(videoId, requireAuthenticated)
+        highAudioQuality: Boolean = true
+    ): ResolvedAudioFormat? = streamResolver.resolveAudioStream(videoId, highAudioQuality)
 
     suspend fun getSearchSuggestions(input: String): List<String> =
         searchDataSource.getSearchSuggestions(input)
@@ -41,19 +40,19 @@ class InnerTubeClient @Inject constructor(
     suspend fun searchPlaylists(query: String): List<PlaylistSummary> =
         searchDataSource.searchPlaylists(query)
 
-    suspend fun fetchAccountLikedTracks(): List<Track> =
+    suspend fun fetchAccountLikedTracks(): List<Track>? =
         accountDataSource.fetchAccountLikedTracks()
 
-    suspend fun fetchAccountPlaylists(): List<PlaylistSummary> =
+    suspend fun fetchAccountPlaylists(): List<PlaylistSummary>? =
         accountDataSource.fetchAccountPlaylists()
 
-    suspend fun fetchAccountHistoryTracks(): List<Track> =
+    suspend fun fetchAccountHistoryTracks(): List<Track>? =
         accountDataSource.fetchAccountHistoryTracks()
 
-    suspend fun fetchAccountSavedAlbums(): List<AlbumSummary> =
+    suspend fun fetchAccountSavedAlbums(): List<AlbumSummary>? =
         accountDataSource.fetchAccountSavedAlbums()
 
-    suspend fun fetchAccountSavedArtists(): List<ArtistSummary> =
+    suspend fun fetchAccountSavedArtists(): List<ArtistSummary>? =
         accountDataSource.fetchAccountSavedArtists()
 
     suspend fun fetchAccountInfo(): UserAccountInfo =
@@ -77,17 +76,8 @@ class InnerTubeClient @Inject constructor(
     suspend fun fetchHomeFeed(forceRefresh: Boolean = false): HomeFeedData =
         browseDataSource.fetchHomeFeed(forceRefresh)
 
-    suspend fun fetchHomeTracks(): List<Track> =
-        browseDataSource.fetchHomeTracks()
-
     suspend fun fetchExploreNewReleases(): List<AlbumSummary> =
         browseDataSource.fetchExploreNewReleases()
-
-    suspend fun fetchItalyExploreData(): Pair<List<Track>, List<AlbumSummary>> =
-        browseDataSource.fetchItalyExploreData()
-
-    suspend fun fetchYouTubeMusicMixes(): List<HomeShelfItem> =
-        browseDataSource.fetchYouTubeMusicMixes()
 
     suspend fun fetchTrendingTracks(): List<Track> =
         browseDataSource.fetchTrendingTracks()
@@ -120,7 +110,7 @@ class InnerTubeClient @Inject constructor(
         fun isAudiobookOrPodcast(text: String?): Boolean =
             InnerTubeTrackParsers.isAudiobookOrPodcast(text)
 
-        fun formatPriority(itag: Int, mimeType: String): Int =
-            InnerTubeTrackParsers.formatPriority(itag, mimeType)
+        fun formatPriority(itag: Int, mimeType: String, highQuality: Boolean = true): Int =
+            InnerTubeTrackParsers.formatPriority(itag, mimeType, highQuality)
     }
 }

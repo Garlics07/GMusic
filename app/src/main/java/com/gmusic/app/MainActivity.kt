@@ -10,6 +10,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.gmusic.app.BuildConfig
 import com.gmusic.app.core.designsystem.GMusicTheme
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.ui.player.PlayerViewModel
@@ -36,7 +37,12 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null &&
+            intent != null &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        ) {
+            handleIncomingIntent(intent)
+        }
         setContent {
             GMusicTheme {
                 GMusicRoot(playerViewModel = playerViewModel)
@@ -46,6 +52,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
@@ -76,7 +83,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {
-                val urlMatch = Regex("https?://[^\\s]+").find(sharedText)?.value
+                val urlMatch = URL_REGEX.find(sharedText)?.value
                 if (urlMatch != null) {
                     handleDeepLinkUri(android.net.Uri.parse(urlMatch))
                     return
@@ -84,16 +91,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val videoId = intent.getStringExtra("debug_play_id") ?: return
-        val title = intent.getStringExtra("debug_play_title") ?: "Test Audio"
-        val artist = intent.getStringExtra("debug_play_artist") ?: "Artista"
-        val track = Track(
-            id = videoId,
-            title = title,
-            artistName = artist,
-            thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-        )
-        playerViewModel.playTrack(track)
+        if (BuildConfig.DEBUG) {
+            val videoId = intent.getStringExtra("debug_play_id") ?: return
+            val title = intent.getStringExtra("debug_play_title") ?: "Test Audio"
+            val artist = intent.getStringExtra("debug_play_artist") ?: "Artista"
+            val track = Track(
+                id = videoId,
+                title = title,
+                artistName = artist,
+                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            )
+            playerViewModel.playTrack(track)
+        }
     }
 
     private fun handleDeepLinkUri(uri: android.net.Uri) {
@@ -126,6 +135,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        private val URL_REGEX = Regex("https?://[^\\s]+")
     }
 }
 

@@ -1,36 +1,44 @@
 package com.gmusic.app.ui.settings
 
-import android.content.Context
+import androidx.annotation.OptIn
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.SimpleCache
 import com.gmusic.app.data.auth.AuthCredentialStore
 import com.gmusic.app.data.download.OfflineDownloadController
 import com.gmusic.app.data.local.EqualizerPreset
 import com.gmusic.app.data.local.SettingsDataStore
 import com.gmusic.app.data.local.UserSettings
 import com.gmusic.app.data.repository.MusicRepository
+import com.gmusic.app.di.DownloadCache
+import com.gmusic.app.di.PlaybackCache
+import com.gmusic.app.playback.cache.GMusicRetentionCacheEvictor
+import com.gmusic.app.playback.cache.QueueMemoryBuffer
 import com.gmusic.app.playback.equalizer.AudioEffectsSupport
 import com.gmusic.app.playback.equalizer.GMusicEqualizerManager
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
+@OptIn(UnstableApi::class)
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val settingsDataStore: SettingsDataStore,
     private val equalizerManager: GMusicEqualizerManager,
     private val offlineDownloadController: OfflineDownloadController,
     private val authCredentialStore: AuthCredentialStore,
+    @PlaybackCache private val playbackCache: SimpleCache,
+    @DownloadCache private val downloadCache: SimpleCache,
+    private val queueMemoryBuffer: QueueMemoryBuffer,
+    private val retentionEvictor: GMusicRetentionCacheEvictor,
     musicRepository: MusicRepository
 ) : ViewModel() {
 
@@ -44,6 +52,21 @@ class SettingsViewModel @Inject constructor(
 
     val isLoggedIn: StateFlow<Boolean> = authCredentialStore.isLoggedIn
 
+    private val _playbackCacheSizeMb = MutableStateFlow(0.0)
+    val playbackCacheSizeMb: StateFlow<Double> = _playbackCacheSizeMb.asStateFlow()
+
+    private val _downloadCacheSizeMb = MutableStateFlow(0.0)
+    val downloadCacheSizeMb: StateFlow<Double> = _downloadCacheSizeMb.asStateFlow()
+
+    private val _ramQueueSizeMb = MutableStateFlow(0.0)
+    val ramQueueSizeMb: StateFlow<Double> = _ramQueueSizeMb.asStateFlow()
+
+    private val _ramQueueTrackCount = MutableStateFlow(0)
+    val ramQueueTrackCount: StateFlow<Int> = _ramQueueTrackCount.asStateFlow()
+
+    private val _protectedHistoryCount = MutableStateFlow(0)
+    val protectedHistoryCount: StateFlow<Int> = _protectedHistoryCount.asStateFlow()
+
     private val _cacheSizeMb = MutableStateFlow(0L)
     val cacheSizeMb: StateFlow<Long> = _cacheSizeMb.asStateFlow()
 
@@ -53,29 +76,52 @@ class SettingsViewModel @Inject constructor(
 
     fun refreshCacheSize() {
         viewModelScope.launch(Dispatchers.IO) {
-            val cacheDir = File(context.cacheDir, "gmusic_audio_cache")
-            val bytes = if (cacheDir.exists()) {
-                cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            } else 0L
-            _cacheSizeMb.value = bytes / (1024L * 1024L)
+            val playbackBytes = try { playbackCache.cacheSpace } catch (_: Exception) { 0L }
+            val downloadBytes = try { downloadCache.cacheSpace } catch (_: Exception) { 0L }
+            val ramBytes = try { queueMemoryBuffer.sizeBytes() } catch (_: Exception) { 0L }
+            val ramTracks = try { queueMemoryBuffer.trackCount() } catch (_: Exception) { 0 }
+            val protectedCount = try { retentionEvictor.getProtectedCount() } catch (_: Exception) { 0 }
+
+            _playbackCacheSizeMb.value = playbackBytes / BYTES_PER_MB
+            _downloadCacheSizeMb.value = downloadBytes / BYTES_PER_MB
+            _ramQueueSizeMb.value = ramBytes / BYTES_PER_MB
+            _ramQueueTrackCount.value = ramTracks
+            _protectedHistoryCount.value = protectedCount
+            _cacheSizeMb.value = (playbackBytes + downloadBytes) / (1024L * 1024L)
         }
     }
 
     fun clearAudioCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val cacheDir = File(context.cacheDir, "gmusic_audio_cache")
-            if (cacheDir.exists()) {
-                cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            val keys = try {
+                playbackCache.keys.toList()
+            } catch (_: Exception) {
+                emptyList()
             }
-            withContext(Dispatchers.Main) {
-                refreshCacheSize()
+            keys.forEach { key ->
+                try {
+                    playbackCache.removeResource(key)
+                } catch (_: Exception) {
+                }
             }
+            queueMemoryBuffer.clear()
+            refreshCacheSize()
         }
     }
 
     fun deleteAllDownloads() {
         offlineDownloadController.removeAllDownloads()
-        refreshCacheSize()
+        viewModelScope.launch(Dispatchers.IO) {
+            repeat(4) {
+                delay(400L)
+                refreshCacheSize()
+                if (_downloadCacheSizeMb.value <= 0.05) return@launch
+            }
+        }
+    }
+
+    fun setQueuePreCacheCount(count: Int) {
+        viewModelScope.launch { settingsDataStore.setQueuePreCacheCount(count) }
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
@@ -124,5 +170,9 @@ class SettingsViewModel @Inject constructor(
 
     fun logout() {
         authCredentialStore.clearCredentials()
+    }
+
+    private companion object {
+        const val BYTES_PER_MB = 1024.0 * 1024.0
     }
 }

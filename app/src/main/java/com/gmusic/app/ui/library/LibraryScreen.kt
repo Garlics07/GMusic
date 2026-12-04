@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gmusic.app.R
-import com.gmusic.app.domain.model.Track
 
 @Composable
 fun LibraryScreen(
@@ -37,10 +36,6 @@ fun LibraryScreen(
     onOpenArtists: () -> Unit,
     onOpenAlbums: () -> Unit,
     onOpenDownloadedSongs: () -> Unit,
-    onOpenPlaylist: (String) -> Unit = {},
-    onOpenAlbum: (String, String) -> Unit = { _, _ -> },
-    onPlayTrack: (Track, List<Track>) -> Unit = { _, _ -> },
-    onOpenArtist: (String, String) -> Unit = { _, _ -> },
     onOpenHistory: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: LibraryViewModel = hiltViewModel()
@@ -74,7 +69,7 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isLoggedIn) {
-                    IconButton(onClick = { viewModel.syncRemoteLibrary() }) {
+                    IconButton(onClick = { viewModel.syncRemoteLibrary(force = true) }) {
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = stringResource(R.string.library_sync_yt),

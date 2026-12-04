@@ -12,6 +12,7 @@ data class PlaybackProgressState(
     val durationMs: Long = 0L
 )
 
+@Immutable
 data class PlayerUiState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),

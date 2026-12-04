@@ -7,14 +7,14 @@ import com.gmusic.app.data.local.SettingsDataStore
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.playback.auto.AutoArtworkCache
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /**
- * Manages shared track/container caches, fast metadata resolution, related-queue creation,
+ * Manages bounded LRU track/container caches, fast metadata resolution, related-queue creation,
  * and playback resumption queue loading.
  */
 class QueueResolutionManager(
@@ -22,11 +22,11 @@ class QueueResolutionManager(
     private val settingsDataStore: SettingsDataStore,
     private val autoArtworkCache: AutoArtworkCache
 ) {
-    val knownTracks = ConcurrentHashMap<String, Track>()
-    val containerTracksCache = ConcurrentHashMap<String, List<Track>>()
-    val containerIsPlaylistMap = ConcurrentHashMap<String, Boolean>()
-    val artistNameHints = ConcurrentHashMap<String, String>()
-    val albumTitleHints = ConcurrentHashMap<String, String>()
+    val knownTracks: MutableMap<String, Track> = boundedLruMap(MAX_KNOWN_TRACKS)
+    val containerTracksCache: MutableMap<String, List<Track>> = boundedLruMap(MAX_CONTAINERS)
+    val containerIsPlaylistMap: MutableMap<String, Boolean> = boundedLruMap(MAX_CONTAINERS)
+    val artistNameHints: MutableMap<String, String> = boundedLruMap(MAX_HINTS)
+    val albumTitleHints: MutableMap<String, String> = boundedLruMap(MAX_HINTS)
 
     @Volatile var lastSearchTrackIds: Set<String> = emptySet()
     @Volatile var lastBrowsedTracks: List<Track> = emptyList()
@@ -130,19 +130,19 @@ class QueueResolutionManager(
 
     suspend fun loadResumptionQueue(): MediaSession.MediaItemsWithStartPosition {
         val saved = withContext(Dispatchers.IO) {
-            settingsDataStore.settingsFlow.first()
+            settingsDataStore.loadPlaybackState()
         }
-        if (saved.lastQueueJson.isNotBlank()) {
+        if (saved.queueJson.isNotBlank()) {
             val restoredTracks = withContext(Dispatchers.Default) {
                 try {
-                    json.decodeFromString<List<Track>>(saved.lastQueueJson)
+                    json.decodeFromString<List<Track>>(saved.queueJson)
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
             if (restoredTracks.isNotEmpty()) {
                 restoredTracks.forEach { knownTracks[it.id] = it }
-                val isPlaylistCtx = saved.lastIsPlaylistContext
+                val isPlaylistCtx = saved.isPlaylistContext
                 val mediaItems = restoredTracks.map { track ->
                     TrackMediaItemMapper.toMediaItem(
                         track = track,
@@ -150,8 +150,8 @@ class QueueResolutionManager(
                         isPlaylistContext = isPlaylistCtx
                     )
                 }
-                val safeIndex = saved.lastQueueIndex.coerceIn(0, mediaItems.lastIndex)
-                val safePos = saved.lastPositionMs.coerceAtLeast(0L)
+                val safeIndex = saved.queueIndex.coerceIn(0, mediaItems.lastIndex)
+                val safePos = saved.positionMs.coerceAtLeast(0L)
                 return MediaSession.MediaItemsWithStartPosition(mediaItems, safeIndex, safePos)
             }
         }
@@ -194,7 +194,18 @@ class QueueResolutionManager(
         }
     }
 
+    private fun <K, V> boundedLruMap(maxEntries: Int): MutableMap<K, V> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<K, V>(maxEntries.coerceAtMost(64), 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                    size > maxEntries
+            }
+        )
+
     companion object {
+        private const val MAX_KNOWN_TRACKS = 300
+        private const val MAX_CONTAINERS = 50
+        private const val MAX_HINTS = 100
         private const val UNKNOWN_TRACK_TITLE = "Brano sconosciuto"
         private const val UNKNOWN_ARTIST_NAME = "Artista sconosciuto"
         private const val GENERIC_ARTIST_NAME = "Artista"

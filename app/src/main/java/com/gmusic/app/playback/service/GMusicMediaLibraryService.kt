@@ -2,11 +2,14 @@ package com.gmusic.app.playback.service
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.PriorityTaskManager
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
@@ -14,19 +17,23 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import com.gmusic.app.MainActivity
 import com.gmusic.app.data.local.SettingsDataStore
+import com.gmusic.app.data.network.NetworkChangeMonitor
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.data.stream.StreamResolver
+import com.gmusic.app.di.DownloadCache
+import com.gmusic.app.di.PlaybackCache
+import com.gmusic.app.di.StreamingHttpClient
 import com.gmusic.app.playback.auto.AndroidAutoBrowseTree
 import com.gmusic.app.playback.auto.AutoArtworkCache
 import com.gmusic.app.playback.auto.AutoMediaItemFactory
 import com.gmusic.app.playback.auto.AutoSearchAndVoiceHandler
-import com.gmusic.app.playback.cache.HistoryProtectedCacheEvictor
+import com.gmusic.app.playback.cache.GMusicRetentionCacheEvictor
+import com.gmusic.app.playback.cache.QueueMemoryBuffer
 import com.gmusic.app.playback.cache.TrackPreCacheManager
 import com.gmusic.app.playback.crossfade.CrossfadeController
 import com.gmusic.app.playback.equalizer.GMusicEqualizerManager
 import com.gmusic.app.playback.player.GMusicPlayerFactory
 import com.gmusic.app.playback.player.PlayerEventCoordinator
-import com.gmusic.app.playback.player.PlaybackNetworkMonitor
 import com.gmusic.app.playback.queue.AutoplayController
 import com.gmusic.app.playback.queue.QueueResolutionManager
 import com.gmusic.app.playback.session.GMusicLibrarySessionCallback
@@ -35,11 +42,16 @@ import com.gmusic.app.playback.state.PlaybackStatePersistenceManager
 import com.gmusic.app.widget.WidgetCommandActionCallback
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 @OptIn(UnstableApi::class)
@@ -47,8 +59,13 @@ import okhttp3.OkHttpClient
 class GMusicMediaLibraryService : MediaLibraryService() {
 
     @Inject lateinit var okHttpClient: OkHttpClient
-    @Inject lateinit var simpleCache: SimpleCache
-    @Inject lateinit var cacheEvictor: HistoryProtectedCacheEvictor
+    @Inject @StreamingHttpClient lateinit var streamingHttpClient: OkHttpClient
+    @Inject @PlaybackCache lateinit var playbackCache: SimpleCache
+    @Inject @DownloadCache lateinit var downloadCache: SimpleCache
+    @Inject lateinit var retentionEvictor: GMusicRetentionCacheEvictor
+    @Inject lateinit var queueMemoryBuffer: QueueMemoryBuffer
+    @Inject lateinit var priorityTaskManager: PriorityTaskManager
+    @Inject lateinit var networkChangeMonitor: NetworkChangeMonitor
     @Inject lateinit var streamResolver: StreamResolver
     @Inject lateinit var musicRepository: MusicRepository
     @Inject lateinit var settingsDataStore: SettingsDataStore
@@ -60,7 +77,9 @@ class GMusicMediaLibraryService : MediaLibraryService() {
     private lateinit var player: ExoPlayer
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var crossfadeController: CrossfadeController? = null
-    private var networkMonitor: PlaybackNetworkMonitor? = null
+    private var autoArtworkCache: AutoArtworkCache? = null
+    private var playerEventCoordinator: PlayerEventCoordinator? = null
+    private var networkChangeListener: (() -> Unit)? = null
 
     private lateinit var persistenceManager: PlaybackStatePersistenceManager
     private lateinit var preCacheManager: TrackPreCacheManager
@@ -79,38 +98,53 @@ class GMusicMediaLibraryService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
 
-        val autoArtworkCache = AutoArtworkCache(okHttpClient)
+        // Gracefully handle Android 12-15 background foreground-service restrictions without crashing
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                Log.w(TAG, "ForegroundServiceStartNotAllowedException intercettata in GMusicMediaLibraryService")
+            }
+        })
+
+        val artworkCache = AutoArtworkCache(okHttpClient)
+        autoArtworkCache = artworkCache
+
         val queueResolutionManager = QueueResolutionManager(
             musicRepository = musicRepository,
             settingsDataStore = settingsDataStore,
-            autoArtworkCache = autoArtworkCache
+            autoArtworkCache = artworkCache
         )
         val autoplayController = AutoplayController(
             musicRepository = musicRepository,
             queueResolutionManager = queueResolutionManager,
-            autoArtworkCache = autoArtworkCache
+            autoArtworkCache = artworkCache
         )
         val playerFactory = GMusicPlayerFactory(
             context = this,
-            okHttpClient = okHttpClient,
-            simpleCache = simpleCache,
+            streamingHttpClient = streamingHttpClient,
+            playbackCache = playbackCache,
+            downloadCache = downloadCache,
+            queueMemoryBuffer = queueMemoryBuffer,
+            priorityTaskManager = priorityTaskManager,
             streamResolver = streamResolver
         )
         player = playerFactory.create()
 
         preCacheManager = TrackPreCacheManager(
             serviceScope = serviceScope,
-            okHttpClient = okHttpClient,
-            simpleCache = simpleCache,
+            streamingHttpClient = streamingHttpClient,
+            playbackCache = playbackCache,
+            downloadCache = downloadCache,
+            queueMemoryBuffer = queueMemoryBuffer,
+            retentionEvictor = retentionEvictor,
+            priorityTaskManager = priorityTaskManager,
             streamResolver = streamResolver,
-            cacheKeyFactory = playerFactory.cacheKeyFactory,
-            cacheEvictor = cacheEvictor
+            cacheKeyFactory = playerFactory.cacheKeyFactory
         )
         persistenceManager = PlaybackStatePersistenceManager(
             serviceScope = serviceScope,
             settingsDataStore = settingsDataStore,
             queueResolutionManager = queueResolutionManager,
-            autoArtworkCache = autoArtworkCache
+            autoArtworkCache = artworkCache
         )
         sessionControlsManager = SessionControlsManager(
             context = this,
@@ -120,14 +154,14 @@ class GMusicMediaLibraryService : MediaLibraryService() {
         )
         val itemFactory = AutoMediaItemFactory(
             context = this,
-            autoArtworkCache = autoArtworkCache,
+            autoArtworkCache = artworkCache,
             queueResolutionManager = queueResolutionManager
         )
         val browseTree = AndroidAutoBrowseTree(
             context = this,
             musicRepository = musicRepository,
             queueResolutionManager = queueResolutionManager,
-            autoArtworkCache = autoArtworkCache,
+            autoArtworkCache = artworkCache,
             itemFactory = itemFactory
         )
         searchAndVoiceHandler = AutoSearchAndVoiceHandler(
@@ -135,11 +169,12 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             musicRepository = musicRepository,
             queueResolutionManager = queueResolutionManager,
             autoplayController = autoplayController,
-            autoArtworkCache = autoArtworkCache,
+            autoArtworkCache = artworkCache,
             itemFactory = itemFactory
         )
 
-        PlayerEventCoordinator(
+        playerEventCoordinator = PlayerEventCoordinator(
+            context = this,
             player = player,
             serviceScope = serviceScope,
             musicRepository = musicRepository,
@@ -151,16 +186,32 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             preCacheManager = preCacheManager,
             queueResolutionManager = queueResolutionManager,
             autoplayController = autoplayController,
-            cacheEvictor = cacheEvictor
-        ).attach()
+            retentionEvictor = retentionEvictor,
+            networkChangeMonitor = networkChangeMonitor
+        ).also { it.attach() }
 
-        networkMonitor = PlaybackNetworkMonitor(
-            context = this,
-            scope = serviceScope,
-            player = player,
-            okHttpClient = okHttpClient,
-            streamResolver = streamResolver
-        ).also { it.start() }
+        // Seed 24h local history protection into GMusicRetentionCacheEvictor
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                val since = System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS
+                val historyIds = musicRepository.getLocalHistoryTrackIdsSince(since)
+                retentionEvictor.setHistory24hKeys(historyIds.toSet())
+                Log.d(TAG, "Cache 24h retention inizializzata con ${historyIds.size} brani locali")
+            } catch (e: Exception) {
+                Log.w(TAG, "Impossibile inizializzare chiavi cronologia 24h: ${e.message}")
+            }
+        }
+
+        // On network/IP handover (Wi-Fi <-> 4G/5G or cell switch): drop stale sockets & IP-bound URLs
+        val netListener: () -> Unit = {
+            Log.i(TAG, "Cambio rete/IP: svuoto connectionPool streaming e invalido URL cache")
+            runCatching { streamingHttpClient.connectionPool.evictAll() }
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching { streamResolver.invalidateAllCachedUrls() }
+            }
+        }
+        networkChangeListener = netListener
+        networkChangeMonitor.addNetworkChangeListener(netListener)
 
         serviceScope.launch {
             persistenceManager.restoreSavedPlaybackStateIfNeeded(player) {
@@ -168,12 +219,51 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             }
         }
 
+        // Observe EQ + Crossfade only when relevant fields actually change
         serviceScope.launch {
-            settingsDataStore.settingsFlow.collect { settings ->
-                currentCrossfadeSeconds = settings.crossfadeSeconds
-                equalizerManager.applySettings(settings)
-            }
+            settingsDataStore.settingsFlow
+                .distinctUntilChanged { old, new ->
+                    old.crossfadeSeconds == new.crossfadeSeconds &&
+                        old.eqEnabled == new.eqEnabled &&
+                        old.eqPresetId == new.eqPresetId &&
+                        old.eqBandsDb == new.eqBandsDb &&
+                        old.bassBoostPercent == new.bassBoostPercent &&
+                        old.virtualizerPercent == new.virtualizerPercent
+                }
+                .collect { settings ->
+                    val crossfadeChanged = currentCrossfadeSeconds != settings.crossfadeSeconds
+                    currentCrossfadeSeconds = settings.crossfadeSeconds
+                    if (crossfadeChanged) {
+                        crossfadeController?.onCrossfadeSettingChanged()
+                    }
+                    equalizerManager.applySettings(settings)
+                }
         }
+
+        // Observe queue pre-cache lookahead count (3 / 5 / 8)
+        serviceScope.launch {
+            settingsDataStore.settingsFlow
+                .map { it.queuePreCacheCount }
+                .distinctUntilChanged()
+                .collect { count ->
+                    preCacheManager.updatePreCacheCount(count, player)
+                }
+        }
+
+        // Invalidate cached stream URLs when user toggles high audio quality
+        serviceScope.launch {
+            settingsDataStore.settingsFlow
+                .map { it.highAudioQuality }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { highQuality ->
+                    Log.i(TAG, "Qualità audio cambiata (high=$highQuality): invalido cache URL stream")
+                    withContext(Dispatchers.IO) {
+                        runCatching { streamResolver.invalidateAllCachedUrls() }
+                    }
+                }
+        }
+
         if (player.audioSessionId > 0) {
             equalizerManager.onAudioSessionIdChanged(player.audioSessionId)
         }
@@ -218,11 +308,17 @@ class GMusicMediaLibraryService : MediaLibraryService() {
         intent?.let { incomingIntent ->
             searchAndVoiceHandler.parseVoiceIntent(incomingIntent)?.let { voiceRequest ->
                 serviceScope.launch {
-                    val result = searchAndVoiceHandler.resolveVoicePlayback(voiceRequest, player)
-                    if (result.mediaItems.isNotEmpty()) {
-                        player.setMediaItems(result.mediaItems, result.startIndex, result.startPositionMs)
-                        player.prepare()
-                        player.play()
+                    try {
+                        val result = searchAndVoiceHandler.resolveVoicePlayback(voiceRequest, player)
+                        if (result.mediaItems.isNotEmpty()) {
+                            player.setMediaItems(result.mediaItems, result.startIndex, result.startPositionMs)
+                            player.prepare()
+                            player.play()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Errore gestione comando vocale in onStartCommand: ${e.message}", e)
                     }
                 }
             }
@@ -233,6 +329,25 @@ class GMusicMediaLibraryService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaLibrarySession
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
+                queueMemoryBuffer.clear()
+                autoArtworkCache?.evictAll()
+                Log.d(TAG, "onTrimMemory(level=$level): svuotati QueueMemoryBuffer e AutoArtworkCache")
+            }
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                queueMemoryBuffer.trimToHalf()
+                autoArtworkCache?.trimToHalf()
+                Log.d(TAG, "onTrimMemory(level=$level): dimezzati QueueMemoryBuffer e AutoArtworkCache")
+            }
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         persistenceManager.persistImmediately(player)
         if (!player.playWhenReady || player.mediaItemCount == 0) {
@@ -241,17 +356,25 @@ class GMusicMediaLibraryService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
-        persistenceManager.persistImmediately(player)
+        // Flush playback state synchronously before cancelling coroutine scopes
+        persistenceManager.persistBlockingOnDestroy(player)
+        networkChangeListener?.let { networkChangeMonitor.removeNetworkChangeListener(it) }
+        networkChangeListener = null
         try {
             unregisterReceiver(widgetCommandReceiver)
         } catch (_: Exception) {
         }
+        playerEventCoordinator?.release()
+        playerEventCoordinator = null
         crossfadeController?.release()
-        networkMonitor?.release()
+        crossfadeController = null
         preCacheManager.cancel()
         persistenceManager.release()
         sessionControlsManager.release()
         equalizerManager.releaseEffects()
+        autoArtworkCache?.evictAll()
+        autoArtworkCache = null
+        queueMemoryBuffer.clear()
         mediaLibrarySession?.run {
             player.release()
             release()
@@ -262,6 +385,8 @@ class GMusicMediaLibraryService : MediaLibraryService() {
     }
 
     companion object {
+        private const val TAG = "GMusicAudio"
+        private const val TWENTY_FOUR_HOURS_MS = 24L * 60L * 60L * 1000L
         const val ACTION_TOGGLE_LIKE = SessionControlsManager.ACTION_TOGGLE_LIKE
         const val ACTION_TOGGLE_SHUFFLE = SessionControlsManager.ACTION_TOGGLE_SHUFFLE
         const val ACTION_CYCLE_REPEAT = SessionControlsManager.ACTION_CYCLE_REPEAT

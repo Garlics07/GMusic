@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -282,7 +282,10 @@ fun PlaylistDetailScreen(
                 )
             }
 
-            items(filteredTracks, key = { it.id }) { track ->
+            itemsIndexed(
+                items = filteredTracks,
+                key = { index, track -> "${track.id}_$index" }
+            ) { _, track ->
                 TrackRowWithMenu(
                     track = track,
                     onPlay = { if (!isExiting) onPlayTrack(track, filteredTracks) },

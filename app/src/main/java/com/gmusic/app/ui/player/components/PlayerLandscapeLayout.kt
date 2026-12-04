@@ -224,7 +224,11 @@ fun PlayerLandscapeLayout(
                     modifier = Modifier.size(46.dp),
                     shape = CircleShape
                 ) {
-                    Icon(Icons.Filled.SkipPrevious, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Icon(
+                        imageVector = Icons.Filled.SkipPrevious,
+                        contentDescription = stringResource(R.string.player_skip_previous),
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
                 FilledIconButton(
                     onClick = onTogglePlayPause,
@@ -240,7 +244,9 @@ fun PlayerLandscapeLayout(
                     } else {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = null,
+                            contentDescription = stringResource(
+                                if (state.isPlaying) R.string.player_pause else R.string.player_play
+                            ),
                             modifier = Modifier.size(34.dp)
                         )
                     }
@@ -250,7 +256,11 @@ fun PlayerLandscapeLayout(
                     modifier = Modifier.size(46.dp),
                     shape = CircleShape
                 ) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = stringResource(R.string.player_skip_next),
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
                 RepeatModeIconButton(
                     repeatMode = state.repeatMode,

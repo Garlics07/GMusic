@@ -61,7 +61,6 @@ private sealed interface QuickAccessGridEntry {
 @Composable
 fun HomeQuickAccessHeader(
     recentTracks: List<Track>,
-    likedTracks: List<Track>,
     playlists: List<PlaylistSummary>,
     savedArtists: List<ArtistSummary>,
     isLoggedIn: Boolean,
@@ -78,7 +77,7 @@ fun HomeQuickAccessHeader(
     onNavigateToAlbum: (String, String) -> Unit
 ) {
     // Slot 1: Liked Songs, Slots 2-6: random mix of playlists, artists, and recent tracks
-    val gridEntries = remember(recentTracks, likedTracks, playlists, savedArtists) {
+    val gridEntries = remember(recentTracks, playlists, savedArtists) {
         buildList {
             add(QuickAccessGridEntry.LikedSongs)
             val pool = mutableListOf<QuickAccessGridEntry>()
@@ -261,7 +260,7 @@ private fun RecentGridCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
-                model = track.thumbnailUrl,
+                model = track.mediumArtworkUrl,
                 contentDescription = track.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

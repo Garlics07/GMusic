@@ -2,6 +2,7 @@ package com.gmusic.app.playback.session
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -21,6 +22,8 @@ import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -166,9 +169,24 @@ class GMusicLibrarySessionCallback(
         }
 
         if (mediaItems.size == 1) {
+            val clickedItem = mediaItems[0]
+            val clickedId = clickedItem.mediaId
+            val isExternalController = controller.packageName != context.packageName
+
+            // Guard against redundant resume / re-selection of the already active & prepared track
+            // (e.g. Android Auto Recent card click or controller reconnect) which would otherwise
+            // force ExoPlayer to tear down and re-prepare the active MediaSource.
+            if (isRedundantActiveTrackSelection(clickedItem, clickedId, startPositionMs)) {
+                Log.d(TAG, "onSetMediaItems: brano $clickedId già attivo (state=${player.playbackState}); evito re-prepare")
+                if (!player.playWhenReady) {
+                    player.play()
+                }
+                throw CancellationException("Track $clickedId already active; skipping redundant setMediaItems")
+            }
+
             resolveSingleMediaItemSelection(
-                clickedItem = mediaItems[0],
-                isExternalController = controller.packageName != context.packageName,
+                clickedItem = clickedItem,
+                isExternalController = isExternalController,
                 startPositionMs = startPositionMs
             )?.let { return@future it }
         }
@@ -203,6 +221,41 @@ class GMusicLibrarySessionCallback(
                 async { queueResolutionManager.resolveMediaItemFast(item) }
             }.awaitAll().toMutableList()
         }
+    }
+
+    private fun isRedundantActiveTrackSelection(
+        clickedItem: MediaItem,
+        clickedId: String,
+        startPositionMs: Long
+    ): Boolean {
+        if (clickedId.isBlank()) return false
+        if (clickedId.startsWith(AndroidAutoBrowseTree.PREFIX_ARTIST) ||
+            clickedId.startsWith(AndroidAutoBrowseTree.PREFIX_ACTION_SHUFFLE)
+        ) {
+            return false
+        }
+        if (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0) {
+            return false
+        }
+        if (player.currentMediaItem?.mediaId != clickedId) {
+            return false
+        }
+        // If user explicitly picked from a freshly browsed different playlist/album, allow switching queues
+        val contextTracks = queueResolutionManager.lastBrowsedTracks
+        if (contextTracks.size > 1 && contextTracks.any { it.id == clickedId }) {
+            val currentIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+            val browsedIds = contextTracks.map { it.id }
+            if (currentIds != browsedIds) {
+                return false
+            }
+        }
+        // If explicitly from a search result, only treat as redundant if not requesting a fresh radio
+        if (TrackMediaItemMapper.isSearchResult(clickedItem)) {
+            return false
+        }
+        return startPositionMs == C.TIME_UNSET ||
+            startPositionMs == 0L ||
+            abs(startPositionMs - player.currentPosition) < 1_500L
     }
 
     private suspend fun resolveSingleMediaItemSelection(
@@ -304,6 +357,12 @@ class GMusicLibrarySessionCallback(
             // Recent card click: resume existing/saved queue if matching the active track
             if (isExternalController) {
                 if (player.mediaItemCount > 0 && player.currentMediaItem?.mediaId == clickedId) {
+                    if (player.playbackState != Player.STATE_IDLE) {
+                        if (!player.playWhenReady) {
+                            player.play()
+                        }
+                        throw CancellationException("Track $clickedId already active; avoiding re-prepare")
+                    }
                     val currentItems = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
                     return MediaSession.MediaItemsWithStartPosition(
                         currentItems,
@@ -333,5 +392,9 @@ class GMusicLibrarySessionCallback(
         }
 
         return null
+    }
+
+    companion object {
+        private const val TAG = "GMusicAudio"
     }
 }
