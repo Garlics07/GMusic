@@ -515,81 +515,38 @@ class AutoSearchAndVoiceHandler(
             )
         }
 
-        val results = mutableListOf<MediaItem>()
+        val topSongs = full.songs.take(15)
+        queueResolutionManager.lastSearchTrackIds = topSongs.map { it.id }.toSet()
+        val songItems = itemFactory.toMediaItemsFast(
+            tracks = topSongs,
+            isPlaylistContext = false,
+            isSearchResult = true,
+            playableHint = TrackMediaItemMapper.CONTENT_STYLE_LIST_ITEM_HINT_VALUE
+        )
 
-        if (full.songs.isNotEmpty()) {
-            val topSongs = full.songs.take(15)
-            queueResolutionManager.lastSearchTrackIds = topSongs.map { it.id }.toSet()
-            val songsHeader = context.getString(R.string.filter_songs)
-            results.addAll(
-                itemFactory.toMediaItemsFast(
-                    tracks = topSongs,
-                    groupTitle = songsHeader,
-                    isPlaylistContext = false,
-                    isSearchResult = true,
-                    playableHint = TrackMediaItemMapper.CONTENT_STYLE_LIST_ITEM_HINT_VALUE
-                )
+        val playlistLabel = context.getString(R.string.playlist_item_type)
+        val plItems = full.playlists.take(15).map { pl ->
+            queueResolutionManager.albumTitleHints[pl.id] = pl.title
+            val cover = pl.thumbnailUrls.firstOrNull().orEmpty()
+            val subtitle = if (!pl.author.isNullOrBlank()) "$playlistLabel • ${pl.author}" else playlistLabel
+            itemFactory.browsableContainerItem(
+                id = "${AndroidAutoBrowseTree.PREFIX_REMOTE_PLAYLIST}${pl.id}",
+                title = pl.title,
+                subtitle = subtitle,
+                mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                childrenBrowsableHint = TrackMediaItemMapper.CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
+                artworkUri = autoArtworkCache.getCachedContentUri(pl.id)?.toString() ?: cover
             )
-        } else {
-            queueResolutionManager.lastSearchTrackIds = emptySet()
         }
 
-        if (full.artists.isNotEmpty()) {
-            val artistsHeader = context.getString(R.string.filter_artists)
-            val artistItems = full.artists.take(8).map { artist ->
-                queueResolutionManager.artistNameHints[artist.id] = artist.name
-                val art = autoArtworkCache.getCached(artist.id, circular = true)
-                itemFactory.playableArtistItem(
-                    id = "${AndroidAutoBrowseTree.PREFIX_ARTIST}${artist.id}",
-                    title = artist.name,
-                    artworkUri = artist.hdArtworkUrl,
-                    artworkBytes = art,
-                    groupTitle = artistsHeader
-                )
-            }
-            results.addAll(artistItems)
+        val results = mutableListOf<MediaItem>()
+        val maxCount = maxOf(songItems.size, plItems.size)
+        for (i in 0 until maxCount) {
+            songItems.getOrNull(i)?.let { results.add(it) }
+            plItems.getOrNull(i)?.let { results.add(it) }
         }
 
-        if (full.albums.isNotEmpty()) {
-            val albumsHeader = context.getString(R.string.filter_albums)
-            val albumItems = full.albums.take(8).map { album ->
-                queueResolutionManager.albumTitleHints[album.id] = album.title
-                val art = autoArtworkCache.getCached(album.id)
-                itemFactory.browsableContainerItem(
-                    id = "${AndroidAutoBrowseTree.PREFIX_ALBUM}${album.id}",
-                    title = album.title,
-                    subtitle = album.artistName,
-                    mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
-                    childrenBrowsableHint = TrackMediaItemMapper.CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkUri = album.hdArtworkUrl,
-                    artworkBytes = art,
-                    groupTitle = albumsHeader
-                )
-            }
-            results.addAll(albumItems)
-        }
-
-        if (full.playlists.isNotEmpty()) {
-            val playlistsHeader = context.getString(R.string.filter_playlists)
-            val plItems = full.playlists.take(8).map { pl ->
-                queueResolutionManager.albumTitleHints[pl.id] = pl.title
-                val cover = pl.thumbnailUrls.firstOrNull().orEmpty()
-                val art = autoArtworkCache.getCached(pl.id)
-                itemFactory.browsableContainerItem(
-                    id = "${AndroidAutoBrowseTree.PREFIX_REMOTE_PLAYLIST}${pl.id}",
-                    title = pl.title,
-                    subtitle = pl.author ?: context.getString(R.string.playlist_item_type),
-                    mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                    childrenBrowsableHint = TrackMediaItemMapper.CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                    artworkUri = cover,
-                    artworkBytes = art,
-                    groupTitle = playlistsHeader
-                )
-            }
-            results.addAll(plItems)
-        }
-
-        results.take(AndroidAutoBrowseTree.MAX_PAGE_SIZE)
+        results.take(AndroidAutoBrowseTree.MAX_UNPAGED_ITEMS)
     }
 
     private fun buildVoiceRequest(rawSearchQuery: String?, extras: Bundle?): VoiceSearchRequest {

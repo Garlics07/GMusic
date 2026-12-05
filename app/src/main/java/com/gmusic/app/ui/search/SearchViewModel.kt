@@ -12,6 +12,7 @@ import com.gmusic.app.domain.model.PlaylistSummary
 import com.gmusic.app.domain.model.Track
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,7 @@ data class SearchUiState(
     val query: String = "",
     val filter: SearchFilter = SearchFilter.ALL,
     val isLoading: Boolean = false,
+    val hasSearched: Boolean = false,
     val suggestions: List<String> = emptyList(),
     val songResults: List<Track> = emptyList(),
     val artistResults: List<ArtistSummary> = emptyList(),
@@ -57,6 +59,9 @@ class SearchViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var searchJob: Job? = null
+    private var currentSearchSeq: Long = 0L
+    private var lastCompletedQuery: String = ""
+    private var lastCompletedFilter: SearchFilter? = null
 
     init {
         loadExploreCategories()
@@ -80,10 +85,15 @@ class SearchViewModel @Inject constructor(
     fun onQueryChange(newQuery: String) {
         _uiState.update { it.copy(query = newQuery) }
         searchJob?.cancel()
-        if (newQuery.trim().length < 2) {
+        val clean = newQuery.trim()
+        if (clean.length < 2) {
+            currentSearchSeq++
+            lastCompletedQuery = ""
+            lastCompletedFilter = null
             _uiState.update {
                 it.copy(
                     isLoading = false,
+                    hasSearched = false,
                     suggestions = emptyList(),
                     songResults = emptyList(),
                     artistResults = emptyList(),
@@ -93,12 +103,20 @@ class SearchViewModel @Inject constructor(
             }
             return
         }
+        val seq = ++currentSearchSeq
         searchJob = viewModelScope.launch {
             delay(280L)
-            val clean = newQuery.trim()
-            val liveSuggestions = musicRepository.getSearchSuggestions(clean)
+            if (seq != currentSearchSeq) return@launch
+            val liveSuggestions = try {
+                musicRepository.getSearchSuggestions(clean)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (seq != currentSearchSeq) return@launch
             _uiState.update { it.copy(suggestions = liveSuggestions) }
-            executeSearch(clean, _uiState.value.filter, saveHistory = false)
+            executeSearch(seq, clean, _uiState.value.filter, saveHistory = false)
         }
     }
 
@@ -108,8 +126,10 @@ class SearchViewModel @Inject constructor(
         val clean = _uiState.value.query.trim()
         if (clean.length >= 2) {
             searchJob?.cancel()
+            val seq = ++currentSearchSeq
+            _uiState.update { it.copy(isLoading = true) }
             searchJob = viewModelScope.launch {
-                executeSearch(clean, newFilter, saveHistory = false)
+                executeSearch(seq, clean, newFilter, saveHistory = false)
             }
         }
     }
@@ -117,31 +137,73 @@ class SearchViewModel @Inject constructor(
     fun onSubmitSearch(query: String = _uiState.value.query) {
         val clean = query.trim()
         if (clean.isEmpty()) return
+        val activeFilter = _uiState.value.filter
+        val alreadyLoadedSameQuery =
+            clean == lastCompletedQuery &&
+                activeFilter == lastCompletedFilter &&
+                _uiState.value.hasSearched &&
+                !_uiState.value.isLoading &&
+                (
+                    _uiState.value.songResults.isNotEmpty() ||
+                        _uiState.value.playlistResults.isNotEmpty() ||
+                        _uiState.value.artistResults.isNotEmpty() ||
+                        _uiState.value.albumResults.isNotEmpty()
+                    )
+        if (alreadyLoadedSameQuery) {
+            _uiState.update { it.copy(query = clean, suggestions = emptyList()) }
+            viewModelScope.launch {
+                runCatching { musicRepository.saveSearchQuery(clean) }
+            }
+            return
+        }
+
         searchJob?.cancel()
-        _uiState.update { it.copy(query = clean, suggestions = emptyList()) }
+        val seq = ++currentSearchSeq
+        _uiState.update {
+            it.copy(
+                query = clean,
+                suggestions = emptyList(),
+                isLoading = true,
+                hasSearched = false
+            )
+        }
         searchJob = viewModelScope.launch {
-            executeSearch(clean, _uiState.value.filter, saveHistory = true)
+            executeSearch(seq, clean, activeFilter, saveHistory = true)
         }
     }
 
-    private suspend fun executeSearch(cleanQuery: String, filter: SearchFilter, saveHistory: Boolean) {
+    private suspend fun executeSearch(
+        seq: Long,
+        cleanQuery: String,
+        filter: SearchFilter,
+        saveHistory: Boolean
+    ) {
+        if (seq != currentSearchSeq) return
         _uiState.update { it.copy(isLoading = true) }
         if (saveHistory) {
-            musicRepository.saveSearchQuery(cleanQuery)
+            runCatching { musicRepository.saveSearchQuery(cleanQuery) }
         }
         try {
             val result = musicRepository.searchAllCategories(cleanQuery, filter.key)
+            if (seq != currentSearchSeq) return
+            lastCompletedQuery = cleanQuery
+            lastCompletedFilter = filter
             _uiState.update {
                 it.copy(
+                    isLoading = false,
+                    hasSearched = true,
                     songResults = result.songs,
                     artistResults = result.artists,
                     albumResults = result.albums,
                     playlistResults = result.playlists
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-        } finally {
-            _uiState.update { it.copy(isLoading = false) }
+            if (seq == currentSearchSeq) {
+                _uiState.update { it.copy(isLoading = false, hasSearched = true) }
+            }
         }
     }
 

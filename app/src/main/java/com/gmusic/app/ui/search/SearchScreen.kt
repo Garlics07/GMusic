@@ -57,12 +57,18 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.gmusic.app.R
+import com.gmusic.app.domain.model.PlaylistSummary
 import com.gmusic.app.domain.model.Track
 import com.gmusic.app.ui.components.AddToPlaylistDialog
 import com.gmusic.app.ui.components.TrackRowWithMenu
 
 private val SearchRowShape = RoundedCornerShape(10.dp)
 private val SearchCoverShape = RoundedCornerShape(8.dp)
+
+private sealed interface SearchMixedItem {
+    data class SongItem(val track: Track) : SearchMixedItem
+    data class PlaylistItem(val playlist: PlaylistSummary) : SearchMixedItem
+}
 
 @Composable
 fun SearchScreen(
@@ -318,73 +324,250 @@ fun SearchScreen(
                         }
                     }
 
-                    if (state.songResults.isNotEmpty()) {
-                        item(key = "songs_header") {
-                            Text(
-                                text = stringResource(R.string.filter_songs),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(top = 6.dp)
-                            )
+                    if (state.filter == SearchFilter.ALL) {
+                        val mixedResults = buildList {
+                            val maxCount = maxOf(state.songResults.size, state.playlistResults.size)
+                            for (i in 0 until maxCount) {
+                                state.songResults.getOrNull(i)?.let { add(SearchMixedItem.SongItem(it)) }
+                                state.playlistResults.getOrNull(i)?.let { add(SearchMixedItem.PlaylistItem(it)) }
+                            }
                         }
                         itemsIndexed(
-                            items = state.songResults,
-                            key = { index, track -> "song_${track.id}_$index" }
-                        ) { _, track ->
-                            TrackRowWithMenu(
-                                track = track,
-                                onPlay = { onPlaySearchTrack(track) },
-                                onToggleLike = viewModel::toggleLike,
-                                onAddToPlaylistRequest = { trackForPlaylistDialog = it },
-                                onDownloadRequest = viewModel::downloadTrack,
-                                onRemoveDownloadRequest = viewModel::removeDownload,
-                                onNavigateToArtist = onNavigateToArtist,
-                                onNavigateToAlbum = onNavigateToAlbum
-                            )
-                        }
-                    }
-
-                    if (state.artistResults.isNotEmpty()) {
-                        item(key = "artists_header") {
-                            Text(
-                                text = stringResource(R.string.filter_artists),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
-                        itemsIndexed(
-                            items = state.artistResults,
-                            key = { index, artist -> "artist_${artist.id}_$index" }
-                        ) { _, artist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(SearchRowShape)
-                                    .clickable { onNavigateToArtist(artist.id, artist.name) }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AsyncImage(
-                                    model = artist.thumbnailUrl,
-                                    contentDescription = artist.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = artist.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onBackground
+                            items = mixedResults,
+                            key = { index, item ->
+                                when (item) {
+                                    is SearchMixedItem.SongItem -> "mix_song_${item.track.id}_$index"
+                                    is SearchMixedItem.PlaylistItem -> "mix_pl_${item.playlist.id}_$index"
+                                }
+                            }
+                        ) { _, item ->
+                            when (item) {
+                                is SearchMixedItem.SongItem -> {
+                                    TrackRowWithMenu(
+                                        track = item.track,
+                                        onPlay = { onPlaySearchTrack(item.track) },
+                                        onToggleLike = viewModel::toggleLike,
+                                        onAddToPlaylistRequest = { trackForPlaylistDialog = it },
+                                        onDownloadRequest = viewModel::downloadTrack,
+                                        onRemoveDownloadRequest = viewModel::removeDownload,
+                                        onNavigateToArtist = onNavigateToArtist,
+                                        onNavigateToAlbum = onNavigateToAlbum
                                     )
-                                    artist.subscribersText?.let {
+                                }
+                                is SearchMixedItem.PlaylistItem -> {
+                                    val pl = item.playlist
+                                    val playlistLabel = stringResource(R.string.playlist_item_type)
+                                    val subtitleText = if (!pl.author.isNullOrBlank()) {
+                                        "$playlistLabel • ${pl.author}"
+                                    } else {
+                                        playlistLabel
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(SearchRowShape)
+                                            .clickable { onNavigateToAlbum(pl.id, pl.title) }
+                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AsyncImage(
+                                            model = pl.thumbnailUrls.firstOrNull() ?: "",
+                                            contentDescription = pl.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(SearchCoverShape)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = pl.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = subtitleText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if (state.songResults.isNotEmpty()) {
+                            item(key = "songs_header") {
+                                Text(
+                                    text = stringResource(R.string.filter_songs),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                            itemsIndexed(
+                                items = state.songResults,
+                                key = { index, track -> "song_${track.id}_$index" }
+                            ) { _, track ->
+                                TrackRowWithMenu(
+                                    track = track,
+                                    onPlay = { onPlaySearchTrack(track) },
+                                    onToggleLike = viewModel::toggleLike,
+                                    onAddToPlaylistRequest = { trackForPlaylistDialog = it },
+                                    onDownloadRequest = viewModel::downloadTrack,
+                                    onRemoveDownloadRequest = viewModel::removeDownload,
+                                    onNavigateToArtist = onNavigateToArtist,
+                                    onNavigateToAlbum = onNavigateToAlbum
+                                )
+                            }
+                        }
+
+                        if (state.artistResults.isNotEmpty()) {
+                            item(key = "artists_header") {
+                                Text(
+                                    text = stringResource(R.string.filter_artists),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            itemsIndexed(
+                                items = state.artistResults,
+                                key = { index, artist -> "artist_${artist.id}_$index" }
+                            ) { _, artist ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(SearchRowShape)
+                                        .clickable { onNavigateToArtist(artist.id, artist.name) }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = artist.thumbnailUrl,
+                                        contentDescription = artist.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
                                         Text(
-                                            text = it,
+                                            text = artist.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        artist.subscribersText?.let {
+                                            Text(
+                                                text = it,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.albumResults.isNotEmpty()) {
+                            item(key = "albums_header") {
+                                Text(
+                                    text = stringResource(R.string.filter_albums),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            itemsIndexed(
+                                items = state.albumResults,
+                                key = { index, album -> "album_${album.id}_$index" }
+                            ) { _, album ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(SearchRowShape)
+                                        .clickable { onNavigateToAlbum(album.id, album.title) }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = album.thumbnailUrl,
+                                        contentDescription = album.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(SearchCoverShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = album.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = album.artistName,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.playlistResults.isNotEmpty()) {
+                            item(key = "playlists_header") {
+                                Text(
+                                    text = stringResource(R.string.filter_playlists),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            itemsIndexed(
+                                items = state.playlistResults,
+                                key = { index, pl -> "pl_${pl.id}_$index" }
+                            ) { _, pl ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(SearchRowShape)
+                                        .clickable { onNavigateToAlbum(pl.id, pl.title) }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = pl.thumbnailUrls.firstOrNull() ?: "",
+                                        contentDescription = pl.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(SearchCoverShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pl.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = pl.author ?: "",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -392,107 +575,8 @@ fun SearchScreen(
                         }
                     }
 
-                    if (state.albumResults.isNotEmpty()) {
-                        item(key = "albums_header") {
-                            Text(
-                                text = stringResource(R.string.filter_albums),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
-                        itemsIndexed(
-                            items = state.albumResults,
-                            key = { index, album -> "album_${album.id}_$index" }
-                        ) { _, album ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(SearchRowShape)
-                                    .clickable { onNavigateToAlbum(album.id, album.title) }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AsyncImage(
-                                    model = album.thumbnailUrl,
-                                    contentDescription = album.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(SearchCoverShape)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = album.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = album.artistName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (state.playlistResults.isNotEmpty()) {
-                        item(key = "playlists_header") {
-                            Text(
-                                text = stringResource(R.string.filter_playlists),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
-                        itemsIndexed(
-                            items = state.playlistResults,
-                            key = { index, pl -> "pl_${pl.id}_$index" }
-                        ) { _, pl ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(SearchRowShape)
-                                    .clickable { onNavigateToAlbum(pl.id, pl.title) }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AsyncImage(
-                                    model = pl.thumbnailUrls.firstOrNull() ?: "",
-                                    contentDescription = pl.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(SearchCoverShape)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = pl.author ?: "",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (!state.isLoading &&
+                    if (state.hasSearched &&
+                        !state.isLoading &&
                         state.songResults.isEmpty() &&
                         state.artistResults.isEmpty() &&
                         state.albumResults.isEmpty() &&
