@@ -22,8 +22,6 @@ import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import kotlin.math.abs
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -60,10 +58,10 @@ class GMusicLibrarySessionCallback(
             .add(SessionCommand(SessionControlsManager.ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
             .add(SessionCommand(SessionControlsManager.ACTION_CYCLE_REPEAT, Bundle.EMPTY))
             .build()
-        return MediaSession.ConnectionResult.accept(
-            sessionCommands,
-            defaultResult.availablePlayerCommands
-        )
+        return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            .setAvailableSessionCommands(sessionCommands)
+            .setAvailablePlayerCommands(defaultResult.availablePlayerCommands)
+            .build()
     }
 
     override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
@@ -170,19 +168,7 @@ class GMusicLibrarySessionCallback(
 
         if (mediaItems.size == 1) {
             val clickedItem = mediaItems[0]
-            val clickedId = clickedItem.mediaId
             val isExternalController = controller.packageName != context.packageName
-
-            // Guard against redundant resume / re-selection of the already active & prepared track
-            // (e.g. Android Auto Recent card click or controller reconnect) which would otherwise
-            // force ExoPlayer to tear down and re-prepare the active MediaSource.
-            if (isRedundantActiveTrackSelection(clickedItem, clickedId, startPositionMs)) {
-                Log.d(TAG, "onSetMediaItems: brano $clickedId già attivo (state=${player.playbackState}); evito re-prepare")
-                if (!player.playWhenReady) {
-                    player.play()
-                }
-                throw CancellationException("Track $clickedId already active; skipping redundant setMediaItems")
-            }
 
             resolveSingleMediaItemSelection(
                 clickedItem = clickedItem,
@@ -223,41 +209,6 @@ class GMusicLibrarySessionCallback(
         }
     }
 
-    private fun isRedundantActiveTrackSelection(
-        clickedItem: MediaItem,
-        clickedId: String,
-        startPositionMs: Long
-    ): Boolean {
-        if (clickedId.isBlank()) return false
-        if (clickedId.startsWith(AndroidAutoBrowseTree.PREFIX_ARTIST) ||
-            clickedId.startsWith(AndroidAutoBrowseTree.PREFIX_ACTION_SHUFFLE)
-        ) {
-            return false
-        }
-        if (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0) {
-            return false
-        }
-        if (player.currentMediaItem?.mediaId != clickedId) {
-            return false
-        }
-        // If user explicitly picked from a freshly browsed different playlist/album, allow switching queues
-        val contextTracks = queueResolutionManager.lastBrowsedTracks
-        if (contextTracks.size > 1 && contextTracks.any { it.id == clickedId }) {
-            val currentIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
-            val browsedIds = contextTracks.map { it.id }
-            if (currentIds != browsedIds) {
-                return false
-            }
-        }
-        // If explicitly from a search result, only treat as redundant if not requesting a fresh radio
-        if (TrackMediaItemMapper.isSearchResult(clickedItem)) {
-            return false
-        }
-        return startPositionMs == C.TIME_UNSET ||
-            startPositionMs == 0L ||
-            abs(startPositionMs - player.currentPosition) < 1_500L
-    }
-
     private suspend fun resolveSingleMediaItemSelection(
         clickedItem: MediaItem,
         isExternalController: Boolean,
@@ -265,7 +216,7 @@ class GMusicLibrarySessionCallback(
     ): MediaSession.MediaItemsWithStartPosition? {
         val clickedId = clickedItem.mediaId
 
-        // 1. Direct artist playback (shuffled discography)
+        // 1. Direct artist playback (pre-shuffled discography; avoid mutating global shuffleModeEnabled)
         if (clickedId.startsWith(AndroidAutoBrowseTree.PREFIX_ARTIST)) {
             val artId = clickedId.removePrefix(AndroidAutoBrowseTree.PREFIX_ARTIST)
             val nameHint = queueResolutionManager.artistNameHints[artId] ?: artId
@@ -276,7 +227,7 @@ class GMusicLibrarySessionCallback(
             }
             if (discography.isNotEmpty()) {
                 autoplayController.setArtistContext(nameHint, artId)
-                player.shuffleModeEnabled = true
+                queueResolutionManager.ensureValidRepeatModeForContext(player, isPlaylistContext = true)
                 val shuffled = discography.shuffled()
                 val fullQueue = itemFactory.toMediaItemsFast(
                     tracks = shuffled,
@@ -287,9 +238,11 @@ class GMusicLibrarySessionCallback(
                 )
                 return MediaSession.MediaItemsWithStartPosition(fullQueue, 0, 0L)
             }
+            Log.w(TAG, "Nessun brano trovato per artista $artId; evito fallthrough su mediaId non-brano")
+            return MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         }
 
-        // 2. Shuffle action inside a browsed container
+        // 2. Shuffle action inside a browsed container (pre-shuffled; avoid mutating global shuffleModeEnabled)
         if (clickedId.startsWith(AndroidAutoBrowseTree.PREFIX_ACTION_SHUFFLE)) {
             val containerKey = clickedId.removePrefix(AndroidAutoBrowseTree.PREFIX_ACTION_SHUFFLE)
             val isArtist = containerKey.startsWith(AndroidAutoBrowseTree.PREFIX_ARTIST)
@@ -307,7 +260,6 @@ class GMusicLibrarySessionCallback(
                     autoplayController.clearArtistContext()
                 }
                 queueResolutionManager.ensureValidRepeatModeForContext(player, isPlaylist)
-                player.shuffleModeEnabled = true
                 val fullQueue = itemFactory.toMediaItemsFast(
                     tracks = tracks,
                     limit = 100,
@@ -317,6 +269,8 @@ class GMusicLibrarySessionCallback(
                 )
                 return MediaSession.MediaItemsWithStartPosition(fullQueue, 0, 0L)
             }
+            Log.w(TAG, "Nessun brano trovato per shuffle container=$containerKey; evito fallthrough")
+            return MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         }
 
         // 3. Playback from Search (Mobile or Android Auto) -> build related radio queue
@@ -357,17 +311,16 @@ class GMusicLibrarySessionCallback(
             // Recent card click: resume existing/saved queue if matching the active track
             if (isExternalController) {
                 if (player.mediaItemCount > 0 && player.currentMediaItem?.mediaId == clickedId) {
-                    if (player.playbackState != Player.STATE_IDLE) {
-                        if (!player.playWhenReady) {
-                            player.play()
-                        }
-                        throw CancellationException("Track $clickedId already active; avoiding re-prepare")
-                    }
                     val currentItems = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+                    val resumePos = when {
+                        player.playbackState == Player.STATE_ENDED -> 0L
+                        startPositionMs != C.TIME_UNSET -> startPositionMs.coerceAtLeast(0L)
+                        else -> player.currentPosition.coerceAtLeast(0L)
+                    }
                     return MediaSession.MediaItemsWithStartPosition(
                         currentItems,
                         player.currentMediaItemIndex.coerceIn(0, currentItems.lastIndex),
-                        player.currentPosition.coerceAtLeast(0L)
+                        resumePos
                     )
                 }
                 if (player.mediaItemCount == 0) {

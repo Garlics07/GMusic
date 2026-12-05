@@ -47,7 +47,7 @@ class AutoMediaItemFactory(
         return capped.map { track ->
             TrackMediaItemMapper.toMediaItem(
                 track = track,
-                artworkBytes = autoArtworkCache.getCached(track.id),
+                artworkUriOverride = autoArtworkCache.getCachedContentUri(track.id),
                 groupTitle = groupTitle,
                 artistContextName = artistContextName,
                 artistContextId = artistContextId,
@@ -76,7 +76,7 @@ class AutoMediaItemFactory(
             queueResolutionManager.lastBrowsedArtistName = artistContextName
             queueResolutionManager.lastBrowsedArtistId = artistContextId
         }
-        val missing = capped.filter { autoArtworkCache.getCached(it.id) == null }
+        val missing = capped.filter { autoArtworkCache.getCachedContentUri(it.id) == null }
         if (missing.isNotEmpty()) {
             val semaphore = Semaphore(MAX_CONCURRENT_ARTWORK_FETCHES)
             withTimeoutOrNull(ARTWORK_BATCH_TIMEOUT_MS) {
@@ -84,7 +84,7 @@ class AutoMediaItemFactory(
                     missing.map { track ->
                         async {
                             semaphore.withPermit {
-                                autoArtworkCache.fetchOrGetCachedArtwork(track.id, track.thumbnailUrl)
+                                autoArtworkCache.fetchOrGetCachedArtworkUri(track.id, track.thumbnailUrl)
                             }
                         }
                     }.awaitAll()
@@ -94,7 +94,7 @@ class AutoMediaItemFactory(
         capped.map { track ->
             TrackMediaItemMapper.toMediaItem(
                 track = track,
-                artworkBytes = autoArtworkCache.getCached(track.id),
+                artworkUriOverride = autoArtworkCache.getCachedContentUri(track.id),
                 groupTitle = groupTitle,
                 artistContextName = artistContextName,
                 artistContextId = artistContextId,
@@ -167,7 +167,7 @@ class AutoMediaItemFactory(
         } else if (iconRes != null) {
             metaBuilder.setArtworkUri(resourceUri(iconRes))
         }
-        if (artworkBytes != null && artworkBytes.isNotEmpty()) {
+        if (artworkUri.isNullOrBlank() && artworkBytes != null && artworkBytes.isNotEmpty()) {
             metaBuilder.setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         }
         return MediaItem.Builder()
@@ -227,7 +227,7 @@ class AutoMediaItemFactory(
         if (!artworkUri.isNullOrBlank()) {
             metaBuilder.setArtworkUri(Uri.parse(artworkUri))
         }
-        if (artworkBytes != null && artworkBytes.isNotEmpty()) {
+        if (artworkUri.isNullOrBlank() && artworkBytes != null && artworkBytes.isNotEmpty()) {
             metaBuilder.setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         }
         return MediaItem.Builder()

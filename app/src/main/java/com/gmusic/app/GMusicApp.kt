@@ -43,16 +43,11 @@ class GMusicApp : Application(), SingletonImageLoader.Factory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-        ) {
-            SingletonImageLoader.get(this).memoryCache?.clear()
-        }
         if (::queueMemoryBuffer.isInitialized) {
             when {
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
                     level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> queueMemoryBuffer.clear()
-                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> queueMemoryBuffer.trimToHalf()
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> queueMemoryBuffer.trimToHalf()
             }
         }
     }

@@ -8,6 +8,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService.LibraryParams
+import androidx.media3.session.SessionError
 import com.gmusic.app.R
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.domain.model.HomeItemType
@@ -88,10 +89,9 @@ class AndroidAutoBrowseTree(
         params: LibraryParams?,
         player: Player
     ): LibraryResult<ImmutableList<MediaItem>> {
-        val safePageSize = pageSize.coerceIn(1, MAX_PAGE_SIZE)
         val isUnpaged = pageSize <= 0 || pageSize == Int.MAX_VALUE
         val effectivePage = if (isUnpaged) 0 else page.coerceAtLeast(0)
-        val effectivePageSize = if (isUnpaged) MAX_PAGE_SIZE else safePageSize
+        val effectivePageSize = if (isUnpaged) MAX_UNPAGED_ITEMS else pageSize.coerceIn(1, MAX_PAGE_SIZE)
         val fromIndex = effectivePage * effectivePageSize
 
         val pagedItems: List<MediaItem> = try {
@@ -184,7 +184,7 @@ class AndroidAutoBrowseTree(
             emptyList()
         }
 
-        return LibraryResult.ofItemList(pagedItems.take(MAX_PAGE_SIZE), params)
+        return LibraryResult.ofItemList(pagedItems.take(MAX_UNPAGED_ITEMS), params)
     }
 
     suspend fun getItem(mediaId: String): LibraryResult<MediaItem> {
@@ -331,7 +331,10 @@ class AndroidAutoBrowseTree(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            dummy
+            null
+        }
+        if (resolved == null || resolved === dummy) {
+            return LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
         }
         return LibraryResult.ofItem(resolved, null)
     }
@@ -368,7 +371,7 @@ class AndroidAutoBrowseTree(
             return listOf(
                 TrackMediaItemMapper.toMediaItem(
                     track = track,
-                    artworkBytes = autoArtworkCache.getCached(track.id),
+                    artworkUriOverride = autoArtworkCache.getCachedContentUri(track.id),
                     isPlaylistContext = isPlaylist
                 )
             )
@@ -433,7 +436,7 @@ class AndroidAutoBrowseTree(
         pageSize: Int
     ): List<MediaItem> = withContext(Dispatchers.IO) {
         if (fromIndex >= MAX_PAGE_SIZE) return@withContext emptyList()
-        queueResolutionManager.lastSearchTrackIds = emptySet()
+        // Keep lastSearchTrackIds intact during background tab refreshes
 
         var recentTracks = musicRepository.observeRecentHistory(10).first()
         if (recentTracks.isEmpty() && musicRepository.isLoggedIn.value) {
@@ -710,7 +713,7 @@ class AndroidAutoBrowseTree(
         pageSize: Int
     ): List<MediaItem> = withContext(Dispatchers.IO) {
         if (fromIndex >= MAX_PAGE_SIZE) return@withContext emptyList()
-        queueResolutionManager.lastSearchTrackIds = emptySet()
+        // Keep lastSearchTrackIds intact during background tab refreshes
 
         val (charts, _, moods) = try {
             musicRepository.loadExploreItalyData()
@@ -741,7 +744,7 @@ class AndroidAutoBrowseTree(
             val moodEnd = toIndex.coerceAtMost(cappedMoods.size)
             for (idx in fromIndex until moodEnd) {
                 val mood = cappedMoods[idx]
-                val tileBytes = autoArtworkCache.generateMoodTileBytes(mood.title, mood.colorHex)
+                val tileUri = autoArtworkCache.generateMoodTileUri(mood.title, mood.colorHex).toString()
                 items.add(
                     itemFactory.browsableContainerItem(
                         id = "$PREFIX_MOOD${mood.query}",
@@ -749,7 +752,7 @@ class AndroidAutoBrowseTree(
                         subtitle = moodGroup,
                         mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
                         childrenBrowsableHint = CONTENT_STYLE_GRID_ITEM_HINT_VALUE,
-                        artworkBytes = tileBytes,
+                        artworkUri = tileUri,
                         groupTitle = moodGroup
                     )
                 )
@@ -946,7 +949,7 @@ class AndroidAutoBrowseTree(
     ): List<MediaItem> {
         if (tracks.isEmpty()) return emptyList()
         val boundedTracks = tracks.take(MAX_CONTAINER_CACHE_TRACKS)
-        queueResolutionManager.lastSearchTrackIds = emptySet()
+        // Keep lastSearchTrackIds intact during background tab refreshes
         val isPlaylistContainer = !containerKey.startsWith(PREFIX_MOOD)
         val isArtist = containerKey.startsWith(PREFIX_ARTIST)
         val artId = if (isArtist) containerKey.removePrefix(PREFIX_ARTIST) else null
@@ -1033,6 +1036,7 @@ class AndroidAutoBrowseTree(
     companion object {
         private const val TAG = "GMusicAutoBrowse"
         const val MAX_PAGE_SIZE = 30
+        const val MAX_UNPAGED_ITEMS = 100
         private const val MAX_CONTAINER_CACHE_TRACKS = 100
         private const val ARTWORK_BATCH_TIMEOUT_MS = 2_000L
         private const val MAX_CONCURRENT_ARTWORK_FETCHES = 4

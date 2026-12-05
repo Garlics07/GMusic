@@ -48,13 +48,13 @@ class GMusicPlayerFactory(
             playbackCache = playbackCache
         )
 
-        // 3. Playback disk cache (24h history + queue retention), playback preempts pre-cache
+        // 3. Playback disk cache (24h history + queue retention)
+        // ExoPlayer registers C.PRIORITY_PLAYBACK via Builder.setPriorityTaskManager() to preempt
+        // TrackPreCacheManager (C.PRIORITY_DOWNLOAD); playback itself must never self-preempt.
         val playbackCacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(playbackCache)
             .setUpstreamDataSourceFactory(refreshingUpstreamFactory)
             .setCacheKeyFactory(cacheKeyFactory)
-            .setUpstreamPriorityTaskManager(priorityTaskManager)
-            .setUpstreamPriority(C.PRIORITY_PLAYBACK)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         // 2. Bounded RAM hot-cache for upcoming queue tracks (<1 ms zero-I/O hit)
@@ -96,6 +96,7 @@ class GMusicPlayerFactory(
         return ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setPriorityTaskManager(priorityTaskManager)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)

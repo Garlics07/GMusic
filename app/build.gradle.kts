@@ -15,8 +15,8 @@ android {
         applicationId = "com.gmusic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "3.1.2"
+        versionCode = 44
+        versionName = "3.2.0"
     }
 
     signingConfigs {

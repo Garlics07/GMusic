@@ -89,9 +89,6 @@ class InnerTubeStreamResolver @Inject constructor(
                     if (status != null && status != "OK") {
                         val reason = (playabilityStatus["reason"] as? JsonPrimitive)?.contentOrNull
                         Log.w(TAG, "InnerTube-${profile.clientName} playability=$status per $videoId: $reason")
-                        if (status == "ERROR" || status == "VIDEO_UNAVAILABLE") {
-                            return@withContext null
-                        }
                         return@use
                     }
 

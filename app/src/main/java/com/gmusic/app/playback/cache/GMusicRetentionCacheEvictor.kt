@@ -36,12 +36,12 @@ class GMusicRetentionCacheEvictor @Inject constructor() : CacheEvictor {
 
     fun setHistory24hKeys(keys: Set<String>) {
         val now = System.currentTimeMillis()
-        history24hTimestamps.clear()
         for (key in keys) {
             if (key.isNotBlank()) {
-                history24hTimestamps[key] = now
+                history24hTimestamps.putIfAbsent(key, now)
             }
         }
+        pruneExpiredHistory(now)
         historySeeded = true
     }
 

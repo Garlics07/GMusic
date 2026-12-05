@@ -74,6 +74,7 @@ class SessionControlsManager(
             } else {
                 false
             }
+            if (player.currentMediaItem?.mediaId != baseTrack?.id) return@launch
             currentTrackLikedState = isLiked
             updateSessionCustomLayout(isLikedOverride = isLiked)
             updateWidgetsIfChanged(
@@ -138,7 +139,9 @@ class SessionControlsManager(
             .setSessionCommand(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
             .build()
 
-        session.setCustomLayout(ImmutableList.of(likeButton, shuffleButton, repeatButton))
+        val buttons = ImmutableList.of(likeButton, shuffleButton, repeatButton)
+        session.setMediaButtonPreferences(buttons)
+        session.setCustomLayout(buttons)
     }
 
     fun toggleCurrentTrackLikeFromSession() {
@@ -146,6 +149,7 @@ class SessionControlsManager(
         val track = TrackMediaItemMapper.fromMediaItem(currentItem)
         serviceScope.launch {
             val newLiked = musicRepository.toggleLike(track)
+            if (player.currentMediaItem?.mediaId != track.id) return@launch
             currentTrackLikedState = newLiked
             updateSessionCustomLayout(isLikedOverride = newLiked)
             updateWidgetsIfChanged(

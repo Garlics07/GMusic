@@ -3,15 +3,19 @@ package com.gmusic.app.playback.player
 import android.content.Context
 import android.os.PowerManager
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import com.gmusic.app.data.network.NetworkChangeMonitor
 import com.gmusic.app.data.repository.MusicRepository
 import com.gmusic.app.data.stream.StreamResolver
 import com.gmusic.app.playback.cache.GMusicRetentionCacheEvictor
+import com.gmusic.app.playback.cache.QueueMemoryBuffer
 import com.gmusic.app.playback.cache.TrackPreCacheManager
 import com.gmusic.app.playback.equalizer.GMusicEqualizerManager
 import com.gmusic.app.playback.queue.AutoplayController
@@ -36,6 +40,7 @@ import kotlinx.coroutines.withContext
  * debounced state persistence, proactive full-track pre-caching, 24h cache retention,
  * infinite autoplay, and tunnel/Doze-resilient error recovery.
  */
+@OptIn(UnstableApi::class)
 class PlayerEventCoordinator(
     private val context: Context,
     private val player: ExoPlayer,
@@ -50,7 +55,9 @@ class PlayerEventCoordinator(
     private val queueResolutionManager: QueueResolutionManager,
     private val autoplayController: AutoplayController,
     private val retentionEvictor: GMusicRetentionCacheEvictor,
-    private val networkChangeMonitor: NetworkChangeMonitor
+    private val networkChangeMonitor: NetworkChangeMonitor,
+    private val playbackCache: SimpleCache,
+    private val queueMemoryBuffer: QueueMemoryBuffer
 ) {
     private val retryCounts = ConcurrentHashMap<String, Int>()
     private val pendingRecoveryPositions = ConcurrentHashMap<String, Long>()
@@ -152,13 +159,23 @@ class PlayerEventCoordinator(
 
                 sessionControlsManager.updateSessionCustomLayout()
                 persistenceManager.schedulePersist(player)
+                sessionControlsManager.observeCurrentTrackLike(currentTrack.id)
+
+                // Avoid false play-history writes, YouTube reporting, and background pre-caching
+                // during silent cold-start state restoration before the user presses Play.
+                val isSilentColdRestore =
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                        !player.playWhenReady &&
+                        player.playbackState == Player.STATE_IDLE
+                if (isSilentColdRestore) {
+                    return
+                }
 
                 retentionEvictor.addHistory24hKey(currentTrack.id)
                 serviceScope.launch {
                     musicRepository.recordTrackPlayed(currentTrack)
                 }
 
-                sessionControlsManager.observeCurrentTrackLike(currentTrack.id)
                 preCacheManager.schedulePreCache(player)
 
                 autoplayController.maybeFetchAutoplay(
@@ -192,10 +209,22 @@ class PlayerEventCoordinator(
                     error
                 )
 
+                val isCacheOrParseError =
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+
                 errorRecoveryJob?.cancel()
                 errorRecoveryJob = serviceScope.launch {
                     var wakeLock = acquireRecoveryWakeLock()
                     try {
+                        if (isCacheOrParseError) {
+                            Log.w(TAG, "Errore cache/parser (${error.errorCodeName}) per $videoId: svuoto cache locale del brano")
+                            queueMemoryBuffer.remove(videoId)
+                            withContext(Dispatchers.IO) {
+                                runCatching { playbackCache.removeResource(videoId) }
+                            }
+                        }
                         // In tunnels / dead zones: wait for network return BEFORE consuming retries or skipping
                         if (!networkChangeMonitor.isCurrentlyOnline()) {
                             Log.w(TAG, "Offline durante errore per $videoId: attendo ritorno rete fino a ${OFFLINE_WAIT_TIMEOUT_MS / 1000}s")
@@ -218,6 +247,8 @@ class PlayerEventCoordinator(
                             }
                             Log.i(TAG, "Rete tornata disponibile: riprendo recovery per $videoId")
                         }
+
+                        val resumeAfterRecovery = shouldResume && player.playWhenReady
 
                         val attempt = retryCounts.compute(videoId) { _, count -> (count ?: 0) + 1 } ?: 1
                         if (attempt > MAX_RETRIES_PER_TRACK) {
@@ -248,18 +279,18 @@ class PlayerEventCoordinator(
                         if (refreshed) {
                             player.seekTo(player.currentMediaItemIndex, currentPos)
                             player.prepare()
-                            if (shouldResume) {
+                            if (resumeAfterRecovery) {
                                 player.play()
                             }
                         } else if (attempt >= MAX_RETRIES_PER_TRACK) {
                             retryCounts.remove(videoId)
-                            skipAfterFailure(videoId, title, shouldResume)
+                            skipAfterFailure(videoId, title, resumeAfterRecovery)
                         } else {
                             delay(RETRY_FALLBACK_DELAY_MS * attempt)
                             if (player.currentMediaItem?.mediaId == videoId) {
                                 player.seekTo(player.currentMediaItemIndex, currentPos)
                                 player.prepare()
-                                if (shouldResume) {
+                                if (resumeAfterRecovery) {
                                     player.play()
                                 }
                             }

@@ -39,6 +39,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 
 interface StreamResolver {
@@ -60,8 +61,8 @@ class ChainedStreamResolver @Inject constructor(
 ) : StreamResolver {
 
     private enum class ResolutionTier {
-        NEWPIPE,
         INNERTUBE,
+        NEWPIPE,
         PIPED_INVIDIOUS
     }
 
@@ -98,7 +99,7 @@ class ChainedStreamResolver @Inject constructor(
                 .collect { high ->
                     val previous = highAudioQuality
                     highAudioQuality = high
-                    if (initialized || high != previous) {
+                    if (initialized && high != previous) {
                         Log.i(TAG, "Cambio qualità audio (high=$high): invalidazione cache URL stream")
                         invalidateAllCachedUrls()
                     }
@@ -181,10 +182,10 @@ class ChainedStreamResolver @Inject constructor(
     ): String {
         val previousTier = if (forceRefresh) lastResolvedTier.get(videoId) else null
         val allTiers = ResolutionTier.entries
-        // Su forceRefresh (es. cambio IP / 403) riprova PRIMA lo stesso tier per preservare itag/codec
-        // ed evitare corruzione degli span parziali in SimpleCache, poi tutti gli altri tier senza scartarne alcuno.
+        // Su forceRefresh (es. HTTP 403/410 o cambio IP) degrada il tier appena fallito in coda
+        // così da passare immediatamente agli altri tier invece di ciclare sullo stesso URL rotto.
         val tiersToTry = if (forceRefresh && previousTier != null) {
-            listOf(previousTier) + allTiers.filter { it != previousTier }
+            allTiers.filter { it != previousTier } + previousTier
         } else {
             allTiers
         }
@@ -296,7 +297,10 @@ class ChainedStreamResolver @Inject constructor(
             }
 
             val best = audioStreams
-                .filter { it.content.isNotBlank() }
+                .filter {
+                    it.content.isNotBlank() &&
+                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+                }
                 .sortedWith(comparator)
                 .firstOrNull()
                 ?: return null

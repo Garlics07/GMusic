@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.common.PriorityTaskManager
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.SimpleCache
@@ -105,7 +106,7 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             }
         })
 
-        val artworkCache = AutoArtworkCache(okHttpClient)
+        val artworkCache = AutoArtworkCache(this, okHttpClient)
         autoArtworkCache = artworkCache
 
         val queueResolutionManager = QueueResolutionManager(
@@ -187,7 +188,9 @@ class GMusicMediaLibraryService : MediaLibraryService() {
             queueResolutionManager = queueResolutionManager,
             autoplayController = autoplayController,
             retentionEvictor = retentionEvictor,
-            networkChangeMonitor = networkChangeMonitor
+            networkChangeMonitor = networkChangeMonitor,
+            playbackCache = playbackCache,
+            queueMemoryBuffer = queueMemoryBuffer
         ).also { it.attach() }
 
         // Seed 24h local history protection into GMusicRetentionCacheEvictor
@@ -276,7 +279,9 @@ class GMusicMediaLibraryService : MediaLibraryService() {
         val sessionActivityPendingIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val sessionCallback = GMusicLibrarySessionCallback(
@@ -350,7 +355,11 @@ class GMusicMediaLibraryService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         persistenceManager.persistImmediately(player)
-        if (!player.playWhenReady || player.mediaItemCount == 0) {
+        val isPlaybackOngoing = player.playWhenReady &&
+            player.mediaItemCount > 0 &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+        if (!isPlaybackOngoing) {
             stopSelf()
         }
     }

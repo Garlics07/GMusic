@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.CopyOnWriteArraySet
@@ -73,9 +74,8 @@ class NetworkChangeMonitor @Inject constructor(
             network: Network,
             networkCapabilities: NetworkCapabilities
         ) {
-            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            _isOnline.value = hasInternet
+            if (connectivityManager?.activeNetwork != network) return
+            _isOnline.value = isUsableNetwork(networkCapabilities)
         }
 
         override fun onLinkPropertiesChanged(
@@ -83,14 +83,15 @@ class NetworkChangeMonitor @Inject constructor(
             linkProperties: LinkProperties
         ) {
             val handle = network.networkHandle
-            val addresses = linkProperties.linkAddresses
+            val nonLocal = linkProperties.linkAddresses
                 .asSequence()
                 .map { it.address }
                 .filter { !it.isLinkLocalAddress && !it.isLoopbackAddress }
-                .mapNotNull { addr ->
-                    // Prefer IPv4 for fingerprint stability; avoid churn from temporary IPv6 rotation on LTE
-                    if (addr is java.net.Inet4Address) addr.hostAddress else null
-                }
+                .toList()
+            val ipv4 = nonLocal.filterIsInstance<java.net.Inet4Address>()
+            val selected = if (ipv4.isNotEmpty()) ipv4 else nonLocal
+            val addresses = selected
+                .mapNotNull { it.hostAddress }
                 .sorted()
                 .joinToString(",")
             val fingerprint = "${linkProperties.interfaceName.orEmpty()}|$addresses"
@@ -144,13 +145,23 @@ class NetworkChangeMonitor @Inject constructor(
         listeners.remove(listener)
     }
 
+    private fun isUsableNetwork(caps: NetworkCapabilities): Boolean {
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        ) {
+            return false
+        }
+        return true
+    }
+
     private fun queryActiveNetworkOnline(): Boolean {
         val cm = connectivityManager ?: return true
         return try {
             val active = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(active) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            isUsableNetwork(caps)
         } catch (_: Exception) {
             true
         }

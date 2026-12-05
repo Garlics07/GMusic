@@ -28,6 +28,7 @@ object TrackMediaItemMapper {
     fun toMediaItem(
         track: Track,
         artworkBytes: ByteArray? = null,
+        artworkUriOverride: Uri? = null,
         groupTitle: String? = null,
         artistContextName: String? = null,
         artistContextId: String? = null,
@@ -57,6 +58,7 @@ object TrackMediaItemMapper {
         }
 
         val artworkUrl = track.hdArtworkUrl.ifBlank { track.thumbnailUrl }
+        val resolvedArtworkUri = artworkUriOverride ?: Uri.parse(artworkUrl)
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(track.title)
             .setDisplayTitle(track.title)
@@ -64,13 +66,13 @@ object TrackMediaItemMapper {
             .setSubtitle(track.artistName)
             .setAlbumTitle(track.albumTitle ?: track.artistName)
             .setAlbumArtist(track.artistName)
-            .setArtworkUri(Uri.parse(artworkUrl))
+            .setArtworkUri(resolvedArtworkUri)
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setExtras(extras)
 
-        if (artworkBytes != null && artworkBytes.isNotEmpty()) {
+        if (artworkUriOverride == null && artworkBytes != null && artworkBytes.isNotEmpty()) {
             metadataBuilder.setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         }
 
@@ -101,8 +103,10 @@ object TrackMediaItemMapper {
     }
 
     fun isPlaylistContext(item: MediaItem?): Boolean =
-        item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_PLAYLIST_CONTEXT, false) == true
+        item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_PLAYLIST_CONTEXT, false) == true ||
+            item?.requestMetadata?.extras?.getBoolean(EXTRA_IS_PLAYLIST_CONTEXT, false) == true
 
     fun isSearchResult(item: MediaItem?): Boolean =
-        item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_SEARCH_RESULT, false) == true
+        item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_SEARCH_RESULT, false) == true ||
+            item?.requestMetadata?.extras?.getBoolean(EXTRA_IS_SEARCH_RESULT, false) == true
 }

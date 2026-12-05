@@ -96,7 +96,7 @@ class AutoSearchAndVoiceHandler(
         params: LibraryParams?
     ): LibraryResult<ImmutableList<MediaItem>> {
         val effectiveQuery = extractQueryFromExtras(query, params?.extras)
-        val cacheMatches = lastSearchResults.isNotEmpty() && (
+        val cacheMatches = (
             query == lastSearchQuery ||
                 (effectiveQuery.isNotBlank() && effectiveQuery == lastEffectiveSearchQuery)
             )
@@ -119,11 +119,12 @@ class AutoSearchAndVoiceHandler(
             emptyList()
         }
 
+        val safePage = page.coerceAtLeast(0)
         val safePageSize = pageSize.coerceIn(1, AndroidAutoBrowseTree.MAX_PAGE_SIZE)
-        val fromIndex = (page * safePageSize).coerceAtMost(results.size)
+        val fromIndex = (safePage * safePageSize).coerceAtMost(results.size)
         val toIndex = (fromIndex + safePageSize).coerceAtMost(results.size)
         val paged = if (pageSize <= 0 || pageSize == Int.MAX_VALUE) {
-            results.take(AndroidAutoBrowseTree.MAX_PAGE_SIZE)
+            results.take(AndroidAutoBrowseTree.MAX_UNPAGED_ITEMS)
         } else {
             results.subList(fromIndex, toIndex)
         }
@@ -134,8 +135,9 @@ class AutoSearchAndVoiceHandler(
         val firstItem = mediaItems.firstOrNull() ?: return null
         val extras = firstItem.requestMetadata.extras
         val rawSearchQuery = firstItem.requestMetadata.searchQuery
+        val hasExplicitUri = firstItem.requestMetadata.mediaUri != null || firstItem.localConfiguration != null
         val hasVoiceMetadata = rawSearchQuery != null ||
-            firstItem.mediaId.isBlank() ||
+            (firstItem.mediaId.isBlank() && !hasExplicitUri) ||
             hasVoiceExtras(extras)
 
         if (!hasVoiceMetadata) return null
@@ -475,7 +477,10 @@ class AutoSearchAndVoiceHandler(
             throw e
         } catch (_: Exception) {
         }
-        queueResolutionManager.knownTracks.values.forEach { combined.putIfAbsent(it.id, it) }
+        val knownSnapshot = synchronized(queueResolutionManager.knownTracks) {
+            queueResolutionManager.knownTracks.values.toList()
+        }
+        knownSnapshot.forEach { combined.putIfAbsent(it.id, it) }
 
         combined.values.filter { track ->
             track.title.contains(needle, ignoreCase = true) ||

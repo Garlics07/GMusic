@@ -22,3 +22,6 @@
 -keep class org.mozilla.javascript.** { *; }
 -dontwarn org.mozilla.javascript.**
 -dontwarn org.jsoup.**
+
+# Keep Media3 PlatformSchedulerService referenced by JobScheduler
+-keep class androidx.media3.exoplayer.scheduler.PlatformScheduler$PlatformSchedulerService { *; }

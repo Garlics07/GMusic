@@ -1,5 +1,6 @@
 package com.gmusic.app.playback.auto
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -7,20 +8,28 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Shader
+import android.net.Uri
 import android.os.Build
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Thread-safe bounded [LruCache] for compressed Android Auto artwork bytes and generated mood tiles.
+ * Thread-safe bounded cache for Android Auto artwork, backed by disk files exposed via
+ * [AutoArtworkContentProvider] (`content://com.gmusic.app.artwork/...`) to keep Binder IPC small.
  */
 class AutoArtworkCache(
+    context: Context,
     private val okHttpClient: OkHttpClient
 ) {
+    private val cacheDir: File = File(context.cacheDir, AutoArtworkContentProvider.CACHE_DIR_NAME).apply {
+        mkdirs()
+    }
     private val cache = object : LruCache<String, ByteArray>(MAX_CACHE_BYTES) {
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
     }
@@ -37,8 +46,41 @@ class AutoArtworkCache(
     fun getCached(cacheKey: String, circular: Boolean = false): ByteArray? =
         cache.get(fullKey(cacheKey, circular))
 
+    fun getCachedContentUri(cacheKey: String, circular: Boolean = false): Uri? {
+        val file = fileFor(fullKey(cacheKey, circular), circular)
+        return if (file.isFile && file.length() > 0L) {
+            AutoArtworkContentProvider.buildContentUri(file.name)
+        } else {
+            null
+        }
+    }
+
+    fun fetchOrGetCachedArtworkUri(
+        cacheKey: String,
+        rawUrl: String,
+        circular: Boolean = false
+    ): Uri? {
+        getCachedContentUri(cacheKey, circular)?.let { return it }
+        val bytes = fetchOrGetCachedArtwork(cacheKey, rawUrl, circular) ?: return null
+        if (bytes.isEmpty()) return null
+        return getCachedContentUri(cacheKey, circular)
+    }
+
+    fun generateMoodTileUri(title: String, colorHex: Long): Uri {
+        val cacheKey = "mood_tile_$title"
+        val existing = fileFor(cacheKey, circular = false)
+        if (existing.isFile && existing.length() > 0L) {
+            return AutoArtworkContentProvider.buildContentUri(existing.name)
+        }
+        generateMoodTileBytes(title, colorHex)
+        return AutoArtworkContentProvider.buildContentUri(existing.name)
+    }
+
     fun evictAll() {
         cache.evictAll()
+        runCatching {
+            cacheDir.listFiles()?.forEach { it.delete() }
+        }
     }
 
     fun trimToHalf() {
@@ -105,6 +147,7 @@ class AutoArtworkCache(
                 val compressed = out.toByteArray()
                 if (compressed.isNotEmpty()) {
                     cache.put(key, compressed)
+                    writeToDisk(key, circular, compressed)
                 }
                 return compressed
             }
@@ -134,6 +177,7 @@ class AutoArtworkCache(
 
         val bytes = out.toByteArray()
         cache.put(cacheKey, bytes)
+        writeToDisk(cacheKey, circular = false, bytes)
         return bytes
     }
 
@@ -177,6 +221,28 @@ class AutoArtworkCache(
 
     private fun fullKey(cacheKey: String, circular: Boolean): String =
         if (circular) "${cacheKey}_circle" else cacheKey
+
+    private fun fileFor(key: String, circular: Boolean): File {
+        val ext = if (circular) "webp" else "jpg"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(32)
+        return File(cacheDir, "$digest.$ext")
+    }
+
+    private fun writeToDisk(key: String, circular: Boolean, bytes: ByteArray) {
+        runCatching {
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+            val target = fileFor(key, circular)
+            val tmp = File(cacheDir, "${target.name}.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+        }
+    }
 
     companion object {
         private const val MAX_CACHE_BYTES = 8 * 1024 * 1024

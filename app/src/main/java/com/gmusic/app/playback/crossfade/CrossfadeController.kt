@@ -32,7 +32,7 @@ class CrossfadeController(
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val cfSec = crossfadeSecondsProvider()
-                if (cfSec <= 0) {
+                if (cfSec <= 0 || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     fadeInJob?.cancel()
                     fadeInJob = null
                     player.volume = 1f
@@ -61,6 +61,14 @@ class CrossfadeController(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) {
+                    fadeInJob?.cancel()
+                    fadeInJob = null
+                    if (isFadingOut) {
+                        isFadingOut = false
+                        player.volume = 1f
+                    }
+                }
                 updateMonitorState()
             }
 

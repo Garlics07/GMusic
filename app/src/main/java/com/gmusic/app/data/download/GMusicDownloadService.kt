@@ -26,6 +26,7 @@ import com.gmusic.app.data.stream.StreamUserAgentProvider
 import com.gmusic.app.di.DownloadCache
 import com.gmusic.app.di.StreamingHttpClient
 import com.gmusic.app.domain.model.Track
+import com.gmusic.app.playback.player.RefreshingStreamDataSource
 import com.gmusic.app.playback.queue.TrackMediaItemMapper
 import dagger.Module
 import dagger.Provides
@@ -83,26 +84,11 @@ object DownloadModule {
         streamResolver: StreamResolver,
         dao: GMusicDao
     ): DownloadManager {
-        val okHttpFactory = OkHttpDataSource.Factory(streamingHttpClient)
-
-        val resolvingFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec: DataSpec ->
-            val uri = dataSpec.uri
-            if (uri.scheme == TrackMediaItemMapper.SCHEME_GMUSIC && uri.host == TrackMediaItemMapper.HOST_TRACK) {
-                val videoId = uri.lastPathSegment
-                    ?: throw IOException("VideoId mancante per download $uri")
-                val resolvedUrl = runBlocking(Dispatchers.IO) {
-                    streamResolver.resolveStreamUrl(videoId, forceRefresh = false)
-                }
-                val ua = StreamUserAgentProvider.userAgentForStreamUrl(resolvedUrl)
-                dataSpec.buildUpon()
-                    .setUri(Uri.parse(resolvedUrl))
-                    .setHttpRequestHeaders(mapOf("User-Agent" to ua))
-                    .setKey(videoId)
-                    .build()
-            } else {
-                dataSpec
-            }
-        }
+        val resolvingFactory = RefreshingStreamDataSource.Factory(
+            streamingHttpClient = streamingHttpClient,
+            streamResolver = streamResolver,
+            playbackCache = downloadCache
+        )
 
         val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         return DownloadManager(

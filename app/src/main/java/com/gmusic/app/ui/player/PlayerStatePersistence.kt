@@ -5,7 +5,6 @@ import com.gmusic.app.domain.model.Track
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -30,19 +29,19 @@ class PlayerStatePersistence @Inject constructor(
     }
 
     suspend fun restoreSavedState(): RestoredPlaybackState? = withContext(Dispatchers.IO) {
-        val saved = settingsDataStore.settingsFlow.first()
-        if (saved.lastQueueJson.isBlank()) return@withContext null
+        val saved = settingsDataStore.loadPlaybackState()
+        if (saved.queueJson.isBlank()) return@withContext null
         val restoredQueue = try {
-            json.decodeFromString<List<Track>>(saved.lastQueueJson)
+            json.decodeFromString<List<Track>>(saved.queueJson)
         } catch (_: Exception) {
             emptyList()
         }
         if (restoredQueue.isEmpty()) return@withContext null
         RestoredPlaybackState(
             queue = restoredQueue,
-            index = saved.lastQueueIndex.coerceIn(0, restoredQueue.lastIndex),
-            positionMs = saved.lastPositionMs.coerceAtLeast(0L),
-            isPlaylistContext = saved.lastIsPlaylistContext
+            index = saved.queueIndex.coerceIn(0, restoredQueue.lastIndex),
+            positionMs = saved.positionMs.coerceAtLeast(0L),
+            isPlaylistContext = saved.isPlaylistContext
         )
     }
 
